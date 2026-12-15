@@ -40,8 +40,8 @@ def rows(cur, prev):
         return "" if not b else f"{(a - b) / b * 100:+.0f}%"
     out = [("Apparent fishing hours", cur["fishing_hours"], prev["fishing_hours"]), ("Vessels with fishing events", cur["vessels_with_fishing_events"], prev["vessels_with_fishing_events"]),
            ("Port visits (ports)", cur["port_visits"], prev["port_visits"]), ("Offshore anchorage visits", cur["offshore_anchorage_visits"], prev["offshore_anchorage_visits"]),
-           ("Flag: AIS gaps", cur["flags"]["gap"], prev["flags"]["gap"]), ("Flag: loitering", cur["flags"]["loitering"], prev["flags"]["loitering"]),
-           ("Flag: encounters", cur["flags"]["encounter"], prev["flags"]["encounter"]), ("Radar detections without AIS match", cur["unmatched_radar_detections"], prev["unmatched_radar_detections"])]
+           ("Indicator: AIS gaps", cur["flags"]["gap"], prev["flags"]["gap"]), ("Indicator: loitering", cur["flags"]["loitering"], prev["flags"]["loitering"]),
+           ("Indicator: encounters", cur["flags"]["encounter"], prev["flags"]["encounter"]), ("Radar detections with no AIS match (to review)", cur["unmatched_radar_detections"], prev["unmatched_radar_detections"])]
     for g in sorted(set(cur["fishing_hours_by_gear"]) | set(prev["fishing_hours_by_gear"])):
         out.append((f"Fishing hours: {g.replace('_', ' ')}", cur["fishing_hours_by_gear"].get(g, 0), prev["fishing_hours_by_gear"].get(g, 0)))
     return [(m, a, b, d(a, b)) for m, a, b in out]

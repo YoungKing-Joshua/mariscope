@@ -1,5 +1,5 @@
 """Small GFW client: token stays server-side, retries, 1h cache, full event paging."""
-import os, time, datetime as dt
+import os, json, time, hashlib, threading, datetime as dt
 import httpx
 from dotenv import load_dotenv
 from fastapi import HTTPException
@@ -14,12 +14,31 @@ DS = {"fishing": "public-global-fishing-events:latest", "encounters": "public-gl
       "identity": "public-global-vessel-identity:latest"}
 _cache: dict = {}
 
-def cached(key, fn, ttl=3600):
+CACHE_VERSION = 2  # bump when the shape or wording of cached results changes
+DISK = os.path.join(os.path.dirname(__file__), ".cache")
+_lock = threading.Lock()
+
+def cached(key, fn, ttl=3600, disk=False):
+    """In-memory cache; with disk=True results also persist in .cache/ (git-ignored) so restarts stay fast."""
     hit = _cache.get(key)
     if hit and time.time() - hit[0] < ttl:
         return hit[1]
+    path = None
+    if disk:
+        path = os.path.join(DISK, hashlib.sha1(repr((CACHE_VERSION, key)).encode()).hexdigest()[:20] + ".json")
+        if os.path.exists(path) and time.time() - os.path.getmtime(path) < max(ttl, 12 * 3600):
+            try:
+                val = json.load(open(path, encoding="utf8"))
+                _cache[key] = (time.time(), val)
+                return val
+            except (OSError, ValueError):
+                pass
     val = fn()
     _cache[key] = (time.time(), val)
+    if path:
+        with _lock:
+            os.makedirs(DISK, exist_ok=True)
+            json.dump(val, open(path, "w", encoding="utf8"))
     return val
 
 def request(method, path, **kw):
@@ -70,7 +89,7 @@ def events(kind, start, end, cap=20000, extra=None):
                 break
             off = d["nextOffset"]
         return out
-    return cached(("ev", kind, start, end, str(extra)), go)
+    return cached(("ev", kind, start, end, str(extra)), go, disk=True)
 
 def hours(e):
     f = lambda s: dt.datetime.fromisoformat(s.replace("Z", "+00:00"))

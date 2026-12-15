@@ -5,7 +5,15 @@ from fastapi.middleware.cors import CORSMiddleware
 import gfw
 from gfw import B, EEZ, DS, cached, check, ok, request, events, hours
 
-app = FastAPI(title="MARISCOPE API")
+from contextlib import asynccontextmanager
+
+@asynccontextmanager
+async def lifespan(_app):
+    import threading
+    threading.Thread(target=warm, daemon=True).start()  # precompute the preset ranges in the background
+    yield
+
+app = FastAPI(title="MARISCOPE API", lifespan=lifespan)
 app.add_middleware(CORSMiddleware, allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"], allow_methods=["GET"])
 
 @app.get("/api/meta")
@@ -23,7 +31,7 @@ def report(group_hi, start, end):
     return next(iter(entries[0].values()), [])
 
 def effort_cells(start, end):
-    return cached(("effort", start, end), lambda: [{"lat": x["lat"], "lon": x["lon"], "gear": x["geartype"], "hours": round(x["hours"], 2)} for x in report(True, start, end)])
+    return cached(("effort", start, end), lambda: [{"lat": x["lat"], "lon": x["lon"], "gear": x["geartype"], "hours": round(x["hours"], 2)} for x in report(True, start, end)], disk=True)
 
 @app.get("/api/effort")
 def effort(start: str, end: str):
@@ -34,7 +42,7 @@ def effort(start: str, end: str):
 @app.get("/api/effort/monthly")
 def effort_monthly(start: str, end: str):
     check(start, end)
-    return {"rows": cached(("monthly", start, end), lambda: [{"month": x["date"], "gear": x["geartype"], "hours": round(x["hours"], 1)} for x in report(False, start, end)])}
+    return {"rows": cached(("monthly", start, end), lambda: [{"month": x["date"], "gear": x["geartype"], "hours": round(x["hours"], 1)} for x in report(False, start, end)], disk=True)}
 
 @app.get("/api/vessels")
 def vessels(start: str, end: str):
@@ -59,7 +67,7 @@ def vessels(start: str, end: str):
             v["hours"] = round(v["hours"], 1)
             v["gear"] = g.get(v["id"])
         return {"vessels": list(by.values()), "events_used": len(ev)}
-    return cached(("vessels", start, end), go)
+    return cached(("vessels", start, end), go, disk=True)
 
 OFFSHORE = ("FIELD", "FPSO", "PLATFORM", "OFFSHORE")
 
@@ -86,7 +94,7 @@ def ports(start: str, end: str):
             x = p.setdefault(a["id"], {"name": label, "kind": kind, "lat": a.get("lat"), "lon": a.get("lon"), "visits": 0})
             x["visits"] += 1
         return {"ports": [v for v in p.values() if v["lat"] is not None]}
-    return cached(("ports", start, end), go)
+    return cached(("ports", start, end), go, disk=True)
 
 @app.get("/api/flags")
 def flags_ep(start: str, end: str):
@@ -98,7 +106,7 @@ def flags_ep(start: str, end: str):
         return {"flags": fs, "mpa_extent": {"lat": fl.MPA_BOX["lat"], "lon": fl.MPA_BOX["lon"]},
                 "mpa_note": "Published extent only (bounding box). No official GIS polygon found; the legal boundary is not drawn.",
                 "moving_together": "Not available: needs vessel tracks, which this token cannot read."}
-    return cached(("flags", start, end), go)
+    return cached(("flags", start, end), go, disk=True)
 
 @app.get("/api/habitat")
 def habitat_ep(start: str, end: str):
@@ -106,7 +114,8 @@ def habitat_ep(start: str, end: str):
     check(start, end)
     import habitat as hb
     h = hb.habitat(start, end)
-    return {**h, "comparison": hb.compare(h, effort_cells(start, end))}
+    comparison = hb.compare(h, effort_cells(start, end))  # on the coarse cells
+    return {**hb.refine(h), "comparison": comparison}
 
 def sar(start, end, matched):
     p = {"spatial-resolution": "HIGH", "temporal-resolution": "ENTIRE", "datasets[0]": "public-global-sar-presence:latest",
@@ -129,7 +138,7 @@ def detections(start: str, end: str):
         ma = sar(start, end, True)
         return {"unmatched": un, "unmatched_total": sum(u["detections"] for u in un), "matched_total": sum(x["detections"] for x in ma),
                 "note": "SAR scenes do not cover every place and day, and small wooden boats are often not detected. Unmatched means no AIS match was found, which has many innocent causes (AIS off, platforms, weak signal). Items to review only."}
-    return cached(("det", start, end), go)
+    return cached(("det", start, end), go, disk=True)
 
 def _fns():
     import flags as fl
@@ -141,7 +150,12 @@ def summary_ep(start: str, end: str):
     check(start, end)
     import reports as rp
     ps, pe = rp.previous(start, end)
-    cur, prev = rp.summary(start, end, _fns()), rp.summary(ps, pe, _fns())
+    def go():
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(2) as ex:  # the two periods are independent
+            a, b = ex.submit(rp.summary, start, end, _fns()), ex.submit(rp.summary, ps, pe, _fns())
+            return a.result(), b.result()
+    cur, prev = cached(("summary", start, end), go, disk=True)
     return {"current": cur, "previous": prev, "rows": [{"metric": m, "current": a, "previous": b, "change": c} for m, a, b, c in rp.rows(cur, prev)], "limits": rp.LIMITS, "credit": rp.CREDIT}
 
 @app.get("/api/report.csv")
@@ -157,3 +171,30 @@ def report_pdf(start: str, end: str):
     s = summary_ep(start, end)
     import reports as rp
     return Response(rp.to_pdf(s["current"], s["previous"]), media_type="application/pdf", headers={"Content-Disposition": f"attachment; filename=mariscope_{start}_{end}.pdf"})
+
+
+# ---- warm-up: precompute the preset ranges in the background so the first visit is fast -----------------
+PRESETS = (90, 30, 180)
+
+def preset_ranges(data_end):
+    e = dt.date.fromisoformat(data_end)
+    return [((e - dt.timedelta(days=d)).isoformat(), data_end) for d in PRESETS]
+
+def warm():
+    import habitat as hb
+    try:
+        for s, e in preset_ranges(gfw.data_end()):
+            for name, fn in (("effort", lambda: effort_cells(s, e)), ("vessels", lambda: vessels(s, e)), ("ports", lambda: ports(s, e)),
+                             ("detections", lambda: detections(s, e)), ("flags", lambda: flags_ep(s, e)), ("monthly", lambda: effort_monthly(s, e)),
+                             ("habitat", lambda: hb.habitat(s, e)), ("summary", lambda: summary_ep(s, e))):
+                try:
+                    fn()
+                except Exception as ex:  # a failed warm-up must never stop the server
+                    print("warm-up skipped", name, s, e, type(ex).__name__)
+            print("warmed", s, e)
+    except Exception as ex:
+        print("warm-up failed", type(ex).__name__)
+
+@app.get("/api/presets")
+def presets():
+    return {"ranges": [{"days": d, "start": s, "end": e} for d, (s, e) in zip(PRESETS, preset_ranges(gfw.data_end()))]}

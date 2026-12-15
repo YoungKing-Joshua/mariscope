@@ -2,8 +2,10 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import * as maplibregl from 'maplibre-gl'
 // Bundle the worker with its shared chunk so it also loads in production builds.
 import workerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?worker&url'
-maplibregl.setWorkerUrl(workerUrl)
 import { Bar, BarChart, CartesianGrid, Legend, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
+import { BASE, STATIC, reportUrl, useApi } from './api'
+import { Panel, Tile } from './Panel'
+maplibregl.setWorkerUrl(workerUrl)
 
 type Cell = { lat: number; lon: number; gear: string; hours: number }
 type Vessel = { id: string; name: string; flag: string | null; type: string | null; ssvid: string | null; gear: string | null; events: number; hours: number; last: string; lat: number; lon: number; shore_km: number | null }
@@ -14,49 +16,51 @@ type Det = { lat: number; lon: number; detections: number; near_offshore: boolea
 type SumRow = { metric: string; current: number; previous: number; change: string }
 type Monthly = { month: string; gear: string; hours: number }
 
-const iso = (d: Date) => d.toISOString().slice(0, 10)
 const GEAR_COLORS = ['#14b8a6', '#38bdf8', '#6366f1', '#f59e0b', '#f472b6', '#a3e635', '#94a3b8']
 const nice = (g: string) => g.replace(/_/g, ' ')
-
-// VITE_STATIC=1 builds read saved JSON (apps/api/export_static.py) instead of calling the API.
-const STATIC = import.meta.env.VITE_STATIC === '1'
-const BASE = import.meta.env.BASE_URL
-const reportUrl = (ext: 'csv' | 'pdf', s: string, e: string) => (STATIC ? `${BASE}data/static/report.${ext}` : `/api/report.${ext}?start=${s}&end=${e}`)
-async function get<T>(url: string): Promise<T> {
-  if (STATIC) url = `${BASE}data/static/${url.replace('/api/', '').split('?')[0].replace('/', '-')}.json`
-  const r = await fetch(url); if (!r.ok) throw new Error(`${url} -> ${r.status}`); return r.json()
-}
+const chip = (on: boolean) => `px-2 py-0.5 rounded-full text-xs border ${on ? 'bg-teal-500 text-[#0b1f3a] border-teal-300 font-medium' : 'border-[#3b6a99] text-sky-100'}`
+const dayShift = (d: string, n: number) => new Date(new Date(d + 'T00:00:00Z').getTime() + n * 864e5).toISOString().slice(0, 10)
 
 export default function App() {
-  const [latestStr, setLatestStr] = useState(''); const [generated, setGenerated] = useState('')
-  const [end, setEnd] = useState(''); const [start, setStart] = useState('')
-  useEffect(() => { get<{ data_end: string; period?: string[]; generated?: string }>('/api/meta').then(m => { setLatestStr(m.data_end); setGenerated(m.generated ?? ''); setEnd(m.period ? m.period[1] : m.data_end); setStart(m.period ? m.period[0] : iso(new Date(new Date(m.data_end).getTime() - 90 * 864e5))) }).catch(e => setErr(String(e))) }, [])
+  const meta = useApi<{ data_end: string; period?: string[]; generated?: string }>('/api/meta')
+  const presets = useApi<{ ranges: { days: number; start: string; end: string }[] }>(STATIC ? null : '/api/presets')
+  const latestStr = meta.data?.data_end ?? ''
+  const generated = meta.data?.generated ?? ''
+  // draft = what the inputs show; range = what is loaded (applied after a short pause, so typing does not fire heavy calls)
+  const [draft, setDraft] = useState<{ start: string; end: string } | null>(null)
+  const [range, setRange] = useState<{ start: string; end: string } | null>(null)
+  useEffect(() => {
+    const m = meta.data; if (!m) return
+    const r = m.period ? { start: m.period[0], end: m.period[1] } : { start: dayShift(m.data_end, -90), end: m.data_end }
+    setDraft(r); setRange(r)
+  }, [meta.data])
+  useEffect(() => {
+    if (!draft || (range && draft.start === range.start && draft.end === range.end)) return
+    if (draft.start > draft.end || draft.start.length !== 10 || draft.end.length !== 10) return
+    const id = setTimeout(() => setRange(draft), 800)
+    return () => clearTimeout(id)
+  }, [draft, range])
+  const start = range?.start ?? '', end = range?.end ?? ''
+  const q = range ? `start=${start}&end=${end}` : null
+  const effort = useApi<{ cells: Cell[] }>(q && `/api/effort?${q}`)
+  const vesselsApi = useApi<{ vessels: Vessel[] }>(q && `/api/vessels?${q}`)
+  const portsApi = useApi<{ ports: Port[] }>(q && `/api/ports?${q}`)
+  const monthlyApi = useApi<{ rows: Monthly[] }>(q && `/api/effort/monthly?${q}`)
+  const flagsApi = useApi<{ flags: Flag[]; mpa_extent: { lat: number[]; lon: number[] } }>(q && `/api/flags?${q}`)
+  const detApi = useApi<{ unmatched: Det[]; unmatched_total: number; matched_total: number; note: string }>(q && `/api/detections?${q}`)
+  const habApi = useApi<Hab>(q && `/api/habitat?${q}`)
+  const sumApi = useApi<{ rows: SumRow[]; previous: { period: string[] } }>(q && `/api/summary?${q}`)
+
   const [gear, setGear] = useState('all')
-  const [cells, setCells] = useState<Cell[]>([]); const [vessels, setVessels] = useState<Vessel[]>([])
-  const [ports, setPorts] = useState<Port[]>([]); const [monthly, setMonthly] = useState<Monthly[]>([])
-  const [loading, setLoading] = useState(true); const [err, setErr] = useState('')
-  const [flags, setFlags] = useState<Flag[]>([]); const [flagKind, setFlagKind] = useState('all'); const [mpa, setMpa] = useState<{ lat: number[]; lon: number[] } | null>(null)
-  const [hab, setHab] = useState<Hab | null>(null); const [habLoading, setHabLoading] = useState(false); const [habErr, setHabErr] = useState(false); const [layer, setLayer] = useState<'none' | 'sst' | 'chl'>('none')
-  const [det, setDet] = useState<{ unmatched: Det[]; unmatched_total: number; matched_total: number; note: string } | null>(null)
+  const [flagKind, setFlagKind] = useState('all'); const [layer, setLayer] = useState<'none' | 'sst' | 'chl'>('none')
   const [showDet, setShowDet] = useState(true)
-  const [sumRows, setSumRows] = useState<SumRow[] | null>(null); const [prevPeriod, setPrevPeriod] = useState('')
   const [sel, setSel] = useState<Vessel | null>(null)
   const mapEl = useRef<HTMLDivElement>(null); const map = useRef<maplibregl.Map | null>(null); const ready = useRef(false)
   const vesselsRef = useRef<Vessel[]>([])
 
-  useEffect(() => {
-    if (!start || !end) return
-    setLoading(true); setErr('')
-    const q = `start=${start}&end=${end}`
-    Promise.all([get<{ cells: Cell[] }>(`/api/effort?${q}`), get<{ vessels: Vessel[] }>(`/api/vessels?${q}`), get<{ ports: Port[] }>(`/api/ports?${q}`), get<{ rows: Monthly[] }>(`/api/effort/monthly?${q}`)])
-      .then(([e, v, p, m]) => { setCells(e.cells); setVessels(v.vessels); vesselsRef.current = v.vessels; setPorts(p.ports); setMonthly(m.rows) })
-      .catch(e => setErr(String(e))).finally(() => setLoading(false))
-    setDet(null); get<any>(`/api/detections?${q}`).then(setDet).catch(() => setDet(null))
-    setSumRows(null); get<any>(`/api/summary?${q}`).then(s => { setSumRows(s.rows); setPrevPeriod(s.previous.period.join(' → ')) }).catch(() => setSumRows(null))
-    setHab(null); setHabLoading(true)
-    get<Hab>(`/api/habitat?${q}`).then(h => { setHab(h); setHabErr(false) }).catch(() => { setHab(null); setHabErr(true) }).finally(() => setHabLoading(false))
-    get<{ flags: Flag[]; mpa_extent: { lat: number[]; lon: number[] } }>(`/api/flags?${q}`).then(f => { setFlags(f.flags); setMpa(f.mpa_extent) }).catch(() => setFlags([]))
-  }, [start, end])
+  const cells = effort.data?.cells ?? [], vessels = vesselsApi.data?.vessels ?? [], ports = portsApi.data?.ports ?? [], monthly = monthlyApi.data?.rows ?? []
+  const flags = flagsApi.data?.flags ?? [], mpa = flagsApi.data?.mpa_extent ?? null, det = detApi.data, hab = habApi.data
+  vesselsRef.current = vessels
 
   const gears = useMemo(() => [...new Set([...cells.map(c => c.gear), ...vessels.map(v => v.gear).filter(Boolean) as string[]])].sort(), [cells, vessels])
   const shownVessels = useMemo(() => vessels.filter(v => gear === 'all' || v.gear === gear), [vessels, gear])
@@ -121,70 +125,86 @@ export default function App() {
     set('vessels', shownVessels.map(v => ({ type: 'Feature', properties: v, geometry: { type: 'Point', coordinates: [v.lon, v.lat] } })))
   }, [shown, ports, shownVessels, shownFlags, mpa, hab, layer, det, showDet, tick])
 
-  const Tile = ({ label, value, sub }: { label: string; value: string; sub?: string }) => (
-    <div className="rounded-lg bg-[#10294a] border border-[#1e4976] p-3"><div className="text-xs text-sky-300">{label}</div><div className="text-2xl font-semibold text-teal-300">{value}</div>{sub && <div className="text-[11px] text-slate-400">{sub}</div>}</div>)
+  useEffect(() => {
+    if (!ready.current || !map.current) return
+    const set = (id: string, features: any[]) => (map.current!.getSource(id) as maplibregl.GeoJSONSource).setData({ type: 'FeatureCollection', features })
+    set('effort', shown.map(c => ({ type: 'Feature', properties: { hours: c.hours }, geometry: { type: 'Point', coordinates: [c.lon, c.lat] } })))
+    set('ports', ports.filter(p => p.kind === 'port').map(p => ({ type: 'Feature', properties: { name: p.name }, geometry: { type: 'Point', coordinates: [p.lon, p.lat] } })))
+    if (hab) {
+      const k = layer === 'sst' ? 'sst' : 'chl'; const h = hab.cell_deg / 2
+      const f = hab.cells.filter(c => layer !== 'none' && c[k] != null).map(c => ({ type: 'Feature', properties: { v: c[k] }, geometry: { type: 'Polygon', coordinates: [[[c.lon - h, c.lat - h], [c.lon + h, c.lat - h], [c.lon + h, c.lat + h], [c.lon - h, c.lat + h], [c.lon - h, c.lat - h]]] } }))
+      set('habitat', f)
+      map.current!.setPaintProperty('habitat', 'fill-color', layer === 'sst' ? ['interpolate', ['linear'], ['get', 'v'], 26.5, '#2563eb', 27.5, '#fde68a', 28.5, '#dc2626'] : ['interpolate', ['linear'], ['get', 'v'], 0.1, '#e0f2fe', 0.4, '#4ade80', 1, '#14532d'])
+    }
+    set('det', (det?.unmatched ?? []).filter(d => showDet).map(d => ({ type: 'Feature', properties: {}, geometry: { type: 'Point', coordinates: [d.lon, d.lat] } })))
+    set('flags', shownFlags.filter(f => f.kind !== 'port').map(f => ({ type: 'Feature', properties: f, geometry: { type: 'Point', coordinates: [f.lon, f.lat] } })))
+    if (mpa) { const [[a, b], [c, d]] = [mpa.lat, mpa.lon]; set('mpa', [{ type: 'Feature', properties: {}, geometry: { type: 'LineString', coordinates: [[c, a], [d, a], [d, b], [c, b], [c, a]] } }]) }
+    set('vessels', shownVessels.map(v => ({ type: 'Feature', properties: v, geometry: { type: 'Point', coordinates: [v.lon, v.lat] } })))
+  }, [shown, ports, shownVessels, shownFlags, mpa, hab, layer, det, showDet, tick])
 
+  const input = 'w-full mt-1 rounded bg-[#10294a] border border-[#3b6a99] p-1 text-slate-100 disabled:opacity-60'
+  const panelsLoading = effort.status === 'loading'
   return (
     <div className="h-full flex flex-col md:flex-row">
-      <aside className="md:w-[420px] md:h-full overflow-y-auto p-4 space-y-4 bg-[#0b1f3a] order-2 md:order-1">
+      <a href="#map" className="sr-only focus:not-sr-only focus:absolute focus:z-50 focus:bg-white focus:text-black focus:p-2">Skip to map</a>
+      <aside aria-label="Controls and panels" className="md:w-[420px] md:h-full overflow-y-auto p-4 space-y-4 bg-[#0b1f3a] order-2 md:order-1">
         <header><h1 className="text-2xl font-bold tracking-wide text-teal-300">MARISCOPE</h1><p className="text-sm text-sky-200">Ghana maritime observation: recent activity, not live tracking.</p></header>
         {STATIC && <p className="text-xs text-amber-300">Saved snapshot{generated ? ` generated ${generated}` : ''}: the period is fixed. Run the API for other dates.</p>}
-        <section className="grid grid-cols-2 gap-2 text-sm">
-          <label className="text-sky-200">From<input type="date" disabled={STATIC} value={start} max={end} onChange={e => setStart(e.target.value)} className="w-full mt-1 rounded bg-[#10294a] border border-[#1e4976] p-1" /></label>
-          <label className="text-sky-200">To<input type="date" disabled={STATIC} value={end} min={start} max={latestStr} onChange={e => setEnd(e.target.value)} className="w-full mt-1 rounded bg-[#10294a] border border-[#1e4976] p-1" /></label>
-          <label className="col-span-2 text-sky-200">Gear<select value={gear} onChange={e => setGear(e.target.value)} className="w-full mt-1 rounded bg-[#10294a] border border-[#1e4976] p-1"><option value="all">All gear</option>{gears.map(g => <option key={g} value={g}>{nice(g)}</option>)}</select></label>
+        {meta.status === 'error' && <p role="alert" className="text-sm text-amber-200">Cannot reach the API ({meta.error}). Start it, then <button className="underline" onClick={meta.retry}>retry</button>.</p>}
+        <section aria-label="Filters" className="grid grid-cols-2 gap-2 text-sm">
+          <label className="text-sky-200">From<input type="date" disabled={STATIC} value={draft?.start ?? ''} max={draft?.end} onChange={e => setDraft(d => d && { ...d, start: e.target.value })} className={input} /></label>
+          <label className="text-sky-200">To<input type="date" disabled={STATIC} value={draft?.end ?? ''} min={draft?.start} max={latestStr} onChange={e => setDraft(d => d && { ...d, end: e.target.value })} className={input} /></label>
+          {!STATIC && presets.data && <div className="col-span-2 flex gap-1 items-center" role="group" aria-label="Quick ranges (precomputed, load fast)"><span className="text-xs text-slate-300 mr-1">Quick:</span>{presets.data.ranges.slice().sort((a, b) => a.days - b.days).map(p => <button key={p.days} onClick={() => { setDraft({ start: p.start, end: p.end }); setRange({ start: p.start, end: p.end }) }} aria-pressed={start === p.start && end === p.end} className={chip(start === p.start && end === p.end)}>{p.days} days</button>)}</div>}
+          <label className="col-span-2 text-sky-200">Gear<select value={gear} onChange={e => setGear(e.target.value)} className={input}><option value="all">All gear</option>{gears.map(g => <option key={g} value={g}>{nice(g)}</option>)}</select></label>
         </section>
-        {loading && <p role="status" className="text-sm text-teal-300">Loading real GFW data…</p>}
-        {err && <p role="alert" className="text-sm text-red-300">Could not load data: {err}</p>}
-        <section className="grid grid-cols-2 gap-2">
-          <Tile label="Apparent fishing hours" value={totalHours.toLocaleString()} sub="algorithm estimate" />
-          <Tile label="Vessels with fishing events" value={String(shownVessels.length)} />
-          <Tile label="Gear types" value={String(gears.length)} />
-          <Tile label="Data covers up to" value={latestStr || '–'} sub={`latest vessel event ${lastEvent ? lastEvent.slice(0, 10) : '–'} · ~72 h lag`} />
+        <section aria-label="Summary" className="grid grid-cols-2 gap-2">
+          <Tile loading={effort.status === 'loading' || !range} label="Apparent fishing hours" value={totalHours.toLocaleString()} sub="algorithm estimate, not confirmed fishing" />
+          <Tile loading={vesselsApi.status === 'loading' || !range} label="Vessels with fishing events" value={String(shownVessels.length)} sub="AIS-equipped vessels only" />
+          <Tile loading={effort.status === 'loading' || !range} label="Gear types" value={String(gears.length)} />
+          <Tile loading={!latestStr} label="Data covers up to" value={latestStr || '–'} sub={`latest vessel event ${lastEvent ? lastEvent.slice(0, 10) : '–'} · ~72 h lag`} />
         </section>
-        <section><h2 className="text-sm font-semibold text-sky-200 mb-1">Monthly apparent fishing hours by gear</h2>
-          <div className="h-56 bg-[#10294a] rounded-lg p-2"><ResponsiveContainer><BarChart data={chart}><CartesianGrid stroke="#1e4976" strokeDasharray="3 3" /><XAxis dataKey="month" stroke="#94a3b8" fontSize={11} /><YAxis stroke="#94a3b8" fontSize={11} /><Tooltip contentStyle={{ background: '#0b1f3a', border: '1px solid #14b8a6' }} /><Legend wrapperStyle={{ fontSize: 11 }} />
-            {chartGears.map((g, i) => <Bar key={g} isAnimationActive={false} dataKey={g} name={nice(g)} stackId="a" fill={GEAR_COLORS[i % GEAR_COLORS.length]} />)}</BarChart></ResponsiveContainer></div></section>
-        <section><h2 className="text-sm font-semibold text-sky-200 mb-1">Closest to shore (last fishing event)</h2>
-          <ul className="text-sm divide-y divide-[#1e4976]">{nearShore.map(v => <li key={v.id}><button onClick={() => { setSel(v); map.current?.flyTo({ center: [v.lon, v.lat], zoom: 9 }) }} className="w-full text-left py-1.5 hover:text-teal-300 focus:outline focus:outline-teal-400 flex justify-between"><span>{v.name}</span><span className="text-slate-400">{v.shore_km} km</span></button></li>)}</ul></section>
-        <section aria-label="Radar detections to review"><h2 className="text-sm font-semibold text-sky-200">Radar detections to review</h2>
-          {det ? <><div className="grid grid-cols-2 gap-2 my-1"><Tile label="Unmatched (no AIS)" value={String(det.unmatched_total)} sub={`${det.unmatched.filter(d => d.near_offshore).length} places near offshore oil/gas sites`} /><Tile label="Matched to AIS" value={String(det.matched_total)} /></div>
-            <label className="text-xs text-sky-200"><input type="checkbox" checked={showDet} onChange={e => setShowDet(e.target.checked)} /> Show unmatched detections (red rings)</label>
-            <p className="text-[11px] text-slate-400">{det.note} Source: GFW SAR presence (Sentinel-1).</p></> : <p className="text-xs text-slate-400">Loading radar detections…</p>}
-        </section>
-        <section aria-label="Fish habitat indicators"><h2 className="text-sm font-semibold text-sky-200">Fish habitat indicators</h2>
-          <p className="text-[11px] text-slate-400 mb-1">Sea-surface temperature and chlorophyll describe habitat conditions. They are NOT fish locations.</p>
-          <div className="flex gap-1 mb-1" role="group" aria-label="Habitat map layer">{(['none', 'sst', 'chl'] as const).map(l => <button key={l} onClick={() => setLayer(l)} aria-pressed={layer === l} className={`px-2 py-0.5 rounded-full text-xs border ${layer === l ? 'bg-teal-500 text-[#0b1f3a] border-teal-300' : 'border-[#1e4976] text-sky-200'}`}>{l === 'none' ? 'Off' : l === 'sst' ? 'Sea temp' : 'Chlorophyll'}</button>)}</div>
-          {habLoading && <p role="status" className="text-xs text-teal-300">Loading NOAA habitat data (first load can take 1–2 min)…</p>}
-          {habErr && <p role="alert" className="text-xs text-amber-300">Habitat data unavailable: the NOAA ERDDAP server did not answer. Reload to retry; successful results are cached.</p>}
-          {hab && <>
-            <p className="text-[11px] text-slate-400">SST {hab.sst.period.join(' → ')} · chlorophyll {hab.chl.period.join(' → ')}. Sources: NOAA CoastWatch ERDDAP (NASA JPL MUR SST; NOAA VIIRS chlorophyll). Clouds leave chlorophyll gaps.</p>
-            {(layer === 'chl' ? ['chl'] : ['sst']).map(v => <div key={v} className="h-44 bg-[#10294a] rounded-lg p-2 mt-1"><ResponsiveContainer><BarChart data={hab.comparison[v as 'sst' | 'chl']}><CartesianGrid stroke="#1e4976" strokeDasharray="3 3" /><XAxis dataKey="bin" stroke="#94a3b8" fontSize={10} /><YAxis stroke="#94a3b8" fontSize={10} unit="%" /><Tooltip contentStyle={{ background: '#0b1f3a', border: '1px solid #14b8a6' }} /><Legend wrapperStyle={{ fontSize: 11 }} /><Bar isAnimationActive={false} dataKey="area_pct" name="% of sea area" fill="#38bdf8" /><Bar isAnimationActive={false} dataKey="effort_pct" name="% of fishing effort" fill="#14b8a6" /></BarChart></ResponsiveContainer></div>)}
-            <p className="text-[11px] text-slate-400 mt-1">{layer === 'chl' ? 'Chlorophyll (mg m⁻³)' : 'Sea temperature (°C)'}: where fishing effort sits compared with the share of sea in each range. An association only, not a cause or a fish location.</p></>}
-        </section>
-        <section aria-label="Watch flags"><h2 className="text-sm font-semibold text-sky-200">Watch flags <span className="font-normal text-slate-400">({shownFlags.length})</span></h2>
-          <p className="text-[11px] text-slate-400 mb-1">Indicators to review, never accusations. Purple dashed box: published extent of the Greater Cape Three Points MPA (approximate; the legal polygon is not available). “Moving together” is not shown: it needs vessel tracks we cannot access.</p>
-          <div className="flex flex-wrap gap-1 mb-1">{['all', ...flagKinds].map(k => <button key={k} onClick={() => setFlagKind(k)} aria-pressed={flagKind === k} className={`px-2 py-0.5 rounded-full text-xs border ${flagKind === k ? 'bg-teal-500 text-[#0b1f3a] border-teal-300' : 'border-[#1e4976] text-sky-200'}`}>{k}</button>)}</div>
-          <ul className="max-h-60 overflow-y-auto text-sm divide-y divide-[#1e4976]">{shownFlags.map((f, i) => <li key={f.id + i}><button onClick={() => map.current?.flyTo({ center: [f.lon, f.lat], zoom: 8 })} className="w-full text-left py-1.5 hover:text-teal-300 focus:outline focus:outline-teal-400"><span className="text-purple-300">{f.title}</span>{f.vessel ? ` · ${f.vessel}` : ''}<div className="text-[11px] text-slate-400">{f.when} · {f.detail}</div></button></li>)}</ul></section>
+        {(effort.status === 'error' || vesselsApi.status === 'error') && <p role="alert" className="text-xs text-amber-200">Fishing data could not load. <button className="underline" onClick={() => { effort.retry(); vesselsApi.retry(); portsApi.retry() }}>Retry</button></p>}
+        <Panel title="Monthly apparent fishing hours by gear" api={monthlyApi} h="h-56" slow="Loading monthly totals…">{() =>
+          <div className="h-56 bg-[#10294a] rounded-lg p-2"><ResponsiveContainer><BarChart data={chart}><CartesianGrid stroke="#1e4976" strokeDasharray="3 3" /><XAxis dataKey="month" stroke="#cbd5e1" fontSize={11} /><YAxis stroke="#cbd5e1" fontSize={11} /><Tooltip contentStyle={{ background: '#0b1f3a', border: '1px solid #14b8a6' }} /><Legend wrapperStyle={{ fontSize: 11 }} />
+            {chartGears.map((g, i) => <Bar key={g} isAnimationActive={false} dataKey={g} name={nice(g)} stackId="a" fill={GEAR_COLORS[i % GEAR_COLORS.length]} />)}</BarChart></ResponsiveContainer></div>}</Panel>
+        <section aria-label="Closest to shore"><h2 className="text-sm font-semibold text-sky-200 mb-1">Closest to shore (last fishing event)</h2>
+          {vesselsApi.status === 'loading' ? <div className="h-24 rounded-lg bg-[#10294a] animate-pulse" role="status" aria-label="Loading vessels" /> :
+          <ul className="text-sm divide-y divide-[#1e4976]">{nearShore.map(v => <li key={v.id}><button onClick={() => { setSel(v); map.current?.flyTo({ center: [v.lon, v.lat], zoom: 9 }) }} className="w-full text-left py-1.5 hover:text-teal-300 flex justify-between"><span>{v.name}</span><span className="text-slate-300">{v.shore_km} km</span></button></li>)}</ul>}</section>
         {sel && <section aria-label="Vessel panel" className="rounded-lg border border-teal-500 bg-[#10294a] p-3 text-sm space-y-1">
           <div className="flex justify-between"><h2 className="font-semibold text-teal-300">{sel.name}</h2><button onClick={() => setSel(null)} aria-label="Close vessel panel">✕</button></div>
           <div>Flag: {sel.flag ?? 'n/a'} · Type: {sel.type ?? 'n/a'} · Gear: {sel.gear ? nice(sel.gear) : 'n/a'} · MMSI: {sel.ssvid ?? 'n/a'}</div>
           <div>Fishing events in window: {sel.events} (~{sel.hours} h)</div>
           <div>Last event: {sel.last.slice(0, 16).replace('T', ' ')} UTC at {sel.lat.toFixed(2)}, {sel.lon.toFixed(2)}</div>
           <div>Distance to shore then: {sel.shore_km ?? '?'} km</div>
-          <p className="text-[11px] text-slate-400">Position is the last fishing event, not a live position. An indicator, not an accusation.</p></section>}
-        <section aria-label="Reports"><h2 className="text-sm font-semibold text-sky-200">Period comparison and reports</h2>
-          {sumRows ? <><p className="text-[11px] text-slate-400 mb-1">{start} → {end} compared with the previous period of equal length ({prevPeriod}).</p>
-            <table className="w-full text-xs"><thead><tr className="text-slate-400 text-left"><th scope="col">Metric</th><th scope="col" className="text-right">Now</th><th scope="col" className="text-right">Before</th><th scope="col" className="text-right">Change</th></tr></thead>
-              <tbody>{sumRows.map(r => <tr key={r.metric} className="border-t border-[#1e4976]"><td className="py-0.5">{r.metric}</td><td className="text-right">{r.current.toLocaleString()}</td><td className="text-right">{r.previous.toLocaleString()}</td><td className="text-right text-teal-300">{r.change}</td></tr>)}</tbody></table></> : <p className="text-xs text-slate-400">Computing comparison (first run takes a minute or two)…</p>}
-          <div className="flex gap-2 mt-2"><a className="px-3 py-1 rounded bg-teal-500 text-[#0b1f3a] text-sm font-medium" href={reportUrl('csv', start, end)}>Download CSV</a><a className="px-3 py-1 rounded bg-teal-500 text-[#0b1f3a] text-sm font-medium" href={reportUrl('pdf', start, end)}>Download PDF</a></div>
+          <p className="text-[11px] text-slate-300">Position is the last fishing event, not a live position. Vessel details come from AIS and GFW estimates and may be wrong or incomplete.</p></section>}
+        <Panel title="Radar detections to review" api={detApi} slow="Loading radar detections…">{d => <>
+          <div className="grid grid-cols-2 gap-2 mb-1"><Tile label="No AIS match found" value={String(d.unmatched_total)} sub={`${d.unmatched.filter(x => x.near_offshore).length} places near offshore oil/gas sites`} /><Tile label="Matched to AIS" value={String(d.matched_total)} /></div>
+          <label className="text-xs text-sky-200"><input type="checkbox" checked={showDet} onChange={e => setShowDet(e.target.checked)} /> Show detections with no AIS match (red rings)</label>
+          <p className="text-[11px] text-slate-300">{d.note} Source: GFW SAR presence (Sentinel-1).</p></>}</Panel>
+        <section aria-label="Fish habitat indicators"><h2 className="text-sm font-semibold text-sky-200">Fish habitat indicators</h2>
+          <p className="text-[11px] text-slate-300 mb-1">Sea-surface temperature and chlorophyll describe habitat conditions in open water. They are NOT fish locations.</p>
+          <div className="flex gap-1 mb-1" role="group" aria-label="Habitat map layer">{(['none', 'sst', 'chl'] as const).map(l => <button key={l} onClick={() => setLayer(l)} aria-pressed={layer === l} className={chip(layer === l)}>{l === 'none' ? 'Off' : l === 'sst' ? 'Sea temp' : 'Chlorophyll'}</button>)}</div>
+          <Panel title="Where effort sits vs. habitat" api={habApi} h="h-44" slow="Fetching NOAA habitat data. First time for a new range can take up to a minute.">{h => <>
+            <p className="text-[11px] text-slate-300">SST {h.sst.period.join(' → ')} · chlorophyll {h.chl.period.join(' → ')}. Sources: NOAA CoastWatch ERDDAP (NASA JPL MUR SST; NOAA VIIRS chlorophyll). Clouds leave chlorophyll gaps.</p>
+            {(layer === 'chl' ? ['chl'] : ['sst']).map(v => <div key={v} className="h-44 bg-[#10294a] rounded-lg p-2 mt-1"><ResponsiveContainer><BarChart data={h.comparison[v as 'sst' | 'chl']}><CartesianGrid stroke="#1e4976" strokeDasharray="3 3" /><XAxis dataKey="bin" stroke="#cbd5e1" fontSize={10} /><YAxis stroke="#cbd5e1" fontSize={10} unit="%" /><Tooltip contentStyle={{ background: '#0b1f3a', border: '1px solid #14b8a6' }} /><Legend wrapperStyle={{ fontSize: 11 }} /><Bar isAnimationActive={false} dataKey="area_pct" name="% of sea area" fill="#38bdf8" /><Bar isAnimationActive={false} dataKey="effort_pct" name="% of fishing effort" fill="#14b8a6" /></BarChart></ResponsiveContainer></div>)}
+            <p className="text-[11px] text-slate-300 mt-1">{layer === 'chl' ? 'Chlorophyll (mg m⁻³)' : 'Sea temperature (°C)'}: where fishing effort sits compared with the share of sea in each range. An association only, not a cause or a fish location.</p></>}</Panel>
         </section>
-        <footer className="text-[11px] text-slate-400 space-y-1 pt-2 border-t border-[#1e4976]">
-          <p>Powered by <a className="underline text-sky-300" href="https://globalfishingwatch.org" target="_blank" rel="noreferrer">Global Fishing Watch</a>. EEZ: Marine Regions (CC-BY). Basemap: OpenFreeMap / OpenStreetMap.</p>
-          <p>Limits: not an enforcement system. “Apparent fishing” is an algorithm estimate. AIS misses most canoes and small boats, so artisanal fishing is largely invisible here. Vessel dots are last fishing-event positions, not live tracking.</p>
+        <Panel title={<>Watch flags <span className="font-normal text-slate-300">({shownFlags.length})</span></>} api={flagsApi} h="h-40" slow="Building flags from GFW events. First time for a new range can take up to a minute.">{() => <>
+          <p className="text-[11px] text-slate-300 mb-1">Indicators to review, not findings and never accusations: each has innocent explanations. Purple dashed box: published extent of the Greater Cape Three Points MPA, approximate (the legal boundary is not available as map data). “Moving together” is not shown: it needs vessel tracks we cannot access.</p>
+          <div className="flex flex-wrap gap-1 mb-1" role="group" aria-label="Flag type">{['all', ...flagKinds].map(k => <button key={k} onClick={() => setFlagKind(k)} aria-pressed={flagKind === k} className={chip(flagKind === k)}>{k}</button>)}</div>
+          <ul className="max-h-60 overflow-y-auto text-sm divide-y divide-[#1e4976]">{shownFlags.map((f, i) => <li key={f.id + i}><button onClick={() => map.current?.flyTo({ center: [f.lon, f.lat], zoom: 8 })} className="w-full text-left py-1.5 hover:text-teal-300"><span className="text-purple-300">{f.title}</span>{f.vessel ? ` · ${f.vessel}` : ''}<div className="text-[11px] text-slate-300">{f.when} · {f.detail}</div></button></li>)}</ul></>}</Panel>
+        <Panel title="Period comparison and reports" api={sumApi} h="h-40" slow="Comparing with the previous period. First time for a new range can take up to a minute.">{s => <>
+          <p className="text-[11px] text-slate-300 mb-1">{start} → {end} compared with the previous period of equal length ({s.previous.period.join(' → ')}).</p>
+          <table className="w-full text-xs"><thead><tr className="text-slate-300 text-left"><th scope="col">Metric</th><th scope="col" className="text-right">Now</th><th scope="col" className="text-right">Before</th><th scope="col" className="text-right">Change</th></tr></thead>
+            <tbody>{s.rows.map(r => <tr key={r.metric} className="border-t border-[#1e4976]"><td className="py-0.5">{r.metric}</td><td className="text-right">{r.current.toLocaleString()}</td><td className="text-right">{r.previous.toLocaleString()}</td><td className="text-right text-teal-300">{r.change}</td></tr>)}</tbody></table>
+          <div className="flex gap-2 mt-2"><a className="px-3 py-1 rounded bg-teal-500 text-[#0b1f3a] text-sm font-medium" href={reportUrl('csv', start, end)}>Download CSV</a><a className="px-3 py-1 rounded bg-teal-500 text-[#0b1f3a] text-sm font-medium" href={reportUrl('pdf', start, end)}>Download PDF</a></div></>}</Panel>
+        <footer className="text-[11px] text-slate-300 space-y-1 pt-2 border-t border-[#1e4976]">
+          <p>Powered by <a className="underline text-sky-300" href="https://globalfishingwatch.org" target="_blank" rel="noreferrer">Global Fishing Watch</a>. EEZ: Marine Regions (CC-BY). Habitat: NOAA CoastWatch. Basemap: OpenFreeMap / OpenStreetMap.</p>
+          <p>Limits: not an enforcement system. “Apparent fishing” is an algorithm estimate. AIS misses most canoes and small boats, so artisanal fishing is largely invisible here. Data lags about 72 hours. Vessel dots are last fishing-event positions, not live tracking. The MPA box is approximate.</p>
         </footer>
       </aside>
-      <main className="flex-1 min-h-[50vh] order-1 md:order-2 relative"><div className="absolute inset-0"><div ref={mapEl} className="w-full h-full" role="img" aria-label="Map of Ghana's EEZ with fishing effort, ports and vessels" /></div>
-        <div className="absolute top-2 left-2 bg-white/90 text-[#0b1f3a] text-[11px] rounded p-2">Teal: fishing effort · Amber: vessels · Purple: watch flags · Dark dots: ports · Dashed: Ghana EEZ</div></main>
+      <main className="flex-1 min-h-[50vh] order-1 md:order-2 relative" id="map"><div className="absolute inset-0"><div ref={mapEl} className="w-full h-full" role="img" aria-label="Map of Ghana's EEZ with fishing effort, ports, vessels and watch flags. The same information is in the lists beside it." /></div>
+        <div className="absolute top-2 left-2 bg-white/90 text-[#0b1f3a] text-[11px] rounded p-2 max-w-[70%]">Teal: fishing effort · Amber: vessels · Purple: watch flags · Dark dots: ports · Dashed: Ghana EEZ{panelsLoading ? ' · loading…' : ''}</div>
+        <div className="absolute bottom-6 left-2 right-2 sm:right-auto sm:max-w-md bg-[#0b1f3a]/90 text-slate-100 text-[11px] rounded p-2 border border-[#1e4976]">Indicators to review, not accusations. “Apparent fishing” is an algorithm estimate. AIS misses most canoes and small boats. Data lags ~72 h. Protected-area box is approximate.</div></main>
     </div>)
 }

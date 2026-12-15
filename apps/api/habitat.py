@@ -93,3 +93,53 @@ def compare(hab, cells):
         ta, th = area.sum() or 1, hrs.sum() or 1
         out[var] = [{"bin": labels[i], "area_pct": round(100 * area[i] / ta, 1), "effort_pct": round(100 * hrs[i] / th, 1)} for i in range(len(labels))]
     return out
+
+
+# ---- open-water mask -------------------------------------------------------------------------
+# The Marine Regions EEZ polygon stops at the coastline and excludes lakes and rivers, so a point inside it is open
+# water. Coarse 0.2 deg cells are split into 0.05 deg pieces and only pieces whose centre is inside the EEZ are kept.
+_EEZ = os.path.join(os.path.dirname(__file__), "..", "web", "public", "data", "ghana_eez.geojson")
+_polys = None
+
+def eez_polygons():
+    global _polys
+    if _polys is None:
+        g = json.load(open(_EEZ, encoding="utf8"))
+        _polys = []
+        for f in g["features"]:
+            geom = f["geometry"]
+            for poly in (geom["coordinates"] if geom["type"] == "MultiPolygon" else [geom["coordinates"]]):
+                _polys.append([np.array(r) for r in poly])
+    return _polys
+
+def inside_eez(lats, lons):
+    """Vectorised even-odd point-in-polygon against the EEZ (holes handled by parity)."""
+    lats, lons = np.asarray(lats, float), np.asarray(lons, float)
+    res = np.zeros(lats.shape, bool)
+    for poly in eez_polygons():
+        par = np.zeros(lats.shape, bool)
+        for ring in poly:
+            x, y = ring[:, 0], ring[:, 1]
+            for i in range(len(x) - 1):
+                x1, y1, x2, y2 = x[i], y[i], x[i + 1], y[i + 1]
+                if y1 == y2:
+                    continue
+                cond = ((y1 > lats) != (y2 > lats)) & (lons < (x2 - x1) * (lats - y1) / (y2 - y1) + x1)
+                par ^= cond
+        res |= par
+    return res
+
+def refine(hab, piece=0.05):
+    """Open-water pieces carrying the value of their parent cell. Returns hab with `cells` replaced and `cell_deg` = piece."""
+    n = int(round(CELL / piece))
+    rows = []
+    for c in hab["cells"]:
+        for i in range(n):
+            for j in range(n):
+                rows.append((c["lat"] - CELL / 2 + piece * (i + .5), c["lon"] - CELL / 2 + piece * (j + .5), c["sst"], c["chl"]))
+    if not rows:
+        return {**hab, "cells": [], "cell_deg": piece}
+    la, lo = np.array([r[0] for r in rows]), np.array([r[1] for r in rows])
+    keep = inside_eez(la, lo)
+    cells = [{"lat": round(float(la[k]), 3), "lon": round(float(lo[k]), 3), "sst": rows[k][2], "chl": rows[k][3]} for k in np.nonzero(keep)[0]]
+    return {**hab, "cells": cells, "cell_deg": piece}

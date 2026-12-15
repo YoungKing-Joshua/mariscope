@@ -47,6 +47,9 @@ def clip_hours(e, start, end):
     return max((b - a).total_seconds() / 3600, 0)
 
 def build(start, end, cells, ports):
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(3) as ex:  # fetch the three event types in parallel; results are cached
+        list(ex.map(lambda k: gfw.events(k, start, end), ("gaps", "loitering", "encounters")))
     flags = []
     def add(kind, title, e, detail, lat, lon, when, v=None):
         flags.append({"id": f"{kind}-{len(flags)}", "kind": kind, "title": title, "detail": detail, "lat": lat, "lon": lon, "when": when[:10],
@@ -59,7 +62,7 @@ def build(start, end, cells, ports):
         dur = float(g.get("durationHours") or 0)
         if dur < 12 or dur > 24 * 60:
             continue
-        add("gap", "AIS signal gap", e, f"No AIS for {dur:.0f} h" + (" (GFW heuristic: possible deliberate switch-off)" if g.get("intentionalDisabling") else "") + f", {(e.get('distances') or {}).get('startDistanceFromShoreKm', '?')} km from shore when it began. Indicator to review: gaps also come from poor satellite coverage.",
+        add("gap", "AIS signal gap", e, f"No AIS signal received for {dur:.0f} h" + (" (GFW's model rates this gap as possibly intentional, which is only a statistical guess)" if g.get("intentionalDisabling") else "") + f"; began {(e.get('distances') or {}).get('startDistanceFromShoreKm', '?')} km from shore. Indicator to review: most gaps have ordinary causes such as weak satellite coverage, equipment or low power.",
             (g.get("offPosition") or e["position"])["lat"], (g.get("offPosition") or e["position"])["lon"], e["start"], v)
     # Loitering (clip to window, drop static platforms and non-moving types)
     for e in gfw.events("loitering", start, end):
@@ -69,7 +72,7 @@ def build(start, end, cells, ports):
         h = clip_hours(e, start, end)
         if h < 24:
             continue
-        add("loitering", "Extended loitering", e, f"Slow, local movement for about {h:.0f} h in the window (avg {float(l['averageSpeedKnots']):.1f} kn). Can be fishing, waiting or transfers: review.",
+        add("loitering", "Extended loitering", e, f"Slow, local movement for about {h:.0f} h in the window (avg {float(l['averageSpeedKnots']):.1f} kn). Often just fishing, waiting or anchoring. Indicator to review.",
             e["position"]["lat"], e["position"]["lon"], e["end"], v)
     # Encounters (rare here: 22 in two years)
     seen = set()
@@ -78,7 +81,7 @@ def build(start, end, cells, ports):
             continue  # each meeting is listed once, not once per vessel
         seen.add(e["id"].split(".")[0])
         o = (e.get("encounter") or {}).get("vessel") or {}
-        add("encounter", "Vessel encounter", e, f"Met {o.get('name') or 'another vessel'} ({o.get('type') or 'type n/a'}) at sea for ~{clip_hours(e, start, end):.0f} h. Indicator to review.",
+        add("encounter", "Vessel encounter", e, f"Stayed close to {o.get('name') or 'another vessel'} ({o.get('type') or 'type n/a'}) for ~{clip_hours(e, start, end):.0f} h. Such meetings are common and often routine. Indicator to review.",
             e["position"]["lat"], e["position"]["lon"], e["start"], e["vessel"])
     # Fishing near EEZ edge / inside the published MPA extent (effort cells, so no vessel identity)
     top = sorted(cells, key=lambda c: -c["hours"])
@@ -104,5 +107,5 @@ def build(start, end, cells, ports):
         flags.append({"id": "mpa-box", "kind": "mpa", "title": "Fishing effort inside published MPA extent (approximate)", "detail": f"{h:.0f} apparent fishing hours in {len(mpa)} cells fall inside the bounding box of the Greater Cape Three Points MPA. The box is NOT the legal boundary (the polygon was not published as GIS data), so part of this may lie outside the MPA. Indicator to review.", "lat": float(np.mean([c['lat'] for c in mpa])), "lon": float(np.mean([c['lon'] for c in mpa])), "when": end, "vessel": None, "ssvid": None, "flag": None})
     # Port activity
     for p in sorted(ports, key=lambda p: -p["visits"])[:5]:
-        flags.append({"id": f"port-{p['name']}", "kind": "port", "title": "Port activity" if p["kind"] == "port" else "Offshore anchorage activity", "detail": f"{p['visits']} port-visit events in the window at {p['name']}. Context for traffic levels.", "lat": p["lat"], "lon": p["lon"], "when": end, "vessel": None, "ssvid": None, "flag": None})
+        flags.append({"id": f"port-{p['name']}", "kind": "port", "title": "Port activity" if p["kind"] == "port" else "Offshore anchorage activity", "detail": f"{p['visits']} port-visit events in the window at {p['name']}. Context on traffic levels, not a finding.", "lat": p["lat"], "lon": p["lon"], "when": end, "vessel": None, "ssvid": None, "flag": None})
     return flags
