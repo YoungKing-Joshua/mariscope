@@ -64,3 +64,12 @@ Port-visit anchorage names include "GHANA" and oil fields ("JUBILEE FIELD", "TEN
 
 ## Still unavailable
 Vessel tracks (403/404), so "moving together" is not built. AISStream key still missing.
+
+# Updates (session 3, 2026-12-15)
+- **AISStream**: key still not in .env, so the 10-15 minute Ghana coverage test was not run. No live positions and no "moving together" flag
+  (that would need real tracks; GFW tracks return 403/404 for this token).
+- **Open-water mask**: the Marine Regions EEZ polygon ends at the coastline and excludes lakes and rivers, so a habitat piece (0.05 deg) is kept only
+  if its centre is inside the EEZ (`habitat.inside_eez`). Habitat is therefore not drawn outside the EEZ. Comparison statistics still use the coarse 0.2 deg cells.
+- **Speed**: ERDDAP habitat pulls take ~15-60 s, GFW events for 180 days ~20-60 s. Results persist in `apps/api/.cache` and the 30/90/180 day presets are
+  precomputed at API start. Timed on the default range after warm-up: every endpoint under 2 s (habitat 0.3 s).
+- GFW and NOAA calls retry up to 3 times with back-off; NOAA sometimes returns 502 for a few minutes.

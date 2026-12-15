@@ -9,7 +9,7 @@ Educational, non-commercial portfolio project. Built by Jai (BSc Marine Science,
 - **Fishing effort** (apparent fishing hours by area, date and gear) and **vessels** seen in fishing events, with hover card, vessel panel and a near-shore list.
 - **Watch flags**: AIS gaps, extended loitering, vessel encounters, fishing effort near the EEZ edge, effort inside the published MPA extent, port activity.
   These are *indicators to review, never accusations.*
-- **Fish habitat indicators**: sea-surface temperature and chlorophyll (NOAA), with a comparison of where fishing effort sits. They are habitat conditions, **not fish locations**.
+- **Fish habitat indicators**: sea-surface temperature and chlorophyll (NOAA), drawn only over open water inside the EEZ, with a comparison of where fishing effort sits. They are habitat conditions, **not fish locations**.
 - **Radar detections to review**: GFW SAR detections with no AIS match.
 - **Reports**: period vs previous period, downloadable CSV and PDF with sources and limits.
 
@@ -44,7 +44,11 @@ Requirements: Python 3.11+, Node 20+.
    npm install
    npm run dev          # http://localhost:5173, proxies /api to port 8000
    ```
-The first load of a new date range makes many upstream calls and can take a minute or two. Results are cached (habitat also on disk in `apps/api/.cache`).
+The API precomputes the 30, 90 and 180 day ranges (ending at the last day GFW covers) in the background when it starts, so those load fast ("Quick" buttons).
+A custom date range is computed on first use and can take up to a minute for the slowest panels; each panel loads on its own and shows its progress or a retry button.
+Results are cached on disk in `apps/api/.cache` (git-ignored; delete it to force a refresh).
+
+Tests: `cd apps/api && .venv/Scripts/python -m pip install -r requirements-dev.txt && .venv/Scripts/python -m pytest -q`
 
 ## Run without a server (static snapshot)
 ```

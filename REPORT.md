@@ -1,44 +1,42 @@
-# REPORT (session 2)
+# REPORT (session 3)
 
 ## Decisions
-- Vessel path stays **GFW events** (no AISStream key, no tracks). Positions are last fishing-event positions, labelled as such.
-- Habitat from **NOAA CoastWatch ERDDAP** (no login). Copernicus Marine not used: no credentials in .env.
-- MPA: only the published extent (bounding box), labelled approximate. No polygon invented.
-- Radar: GFW SAR presence (works with the token). Unmatched = "to review".
-- No PostGIS: data volumes are small (about 4k effort cells, a few hundred events).
-- Static export reads the API functions directly and writes JSON; a `VITE_STATIC=1` build reads those files. Nothing deployed.
+- **Habitat mask**: use the Marine Regions EEZ polygon (it stops at the coastline and excludes lakes and rivers) as the open-water test. Coarse 0.2 deg
+  habitat cells are split into 0.05 deg pieces and kept only if the centre is inside the EEZ. No new dependency (numpy point-in-polygon).
+- **Speed**: three layers, no new infrastructure.
+  1. Disk cache in `apps/api/.cache` (git-ignored) for every heavy endpoint and for raw event pages, so API restarts keep results.
+  2. A background warm-up at API start precomputes the 30, 90 and 180 day ranges ("Quick" buttons).
+  3. Each panel loads on its own (skeleton, elapsed seconds, retry on error); stale requests are cancelled; typing dates waits 0.8 s before loading.
+  Also: the two periods of the summary and the three event types of the flags are fetched in parallel; GFW/NOAA calls retry with back-off.
+- **Vessels step skipped**: still no `AISSTREAM_API_KEY`, so no coverage test, no live positions, no "moving together" flag.
+- **Wording**: flags say "indicator to review"; the AIS-gap text no longer says "deliberate switch-off" (now: GFW's model rates it possibly intentional,
+  a statistical guess, and most gaps have ordinary causes). Report rows say "Indicator: ...". Limits text is now also pinned on the map.
 
-## Fixed / verified this session
-- Map was blank (maplibre CSS overrode Tailwind `absolute`, plus worker failures). Fixed for dev and production builds.
-- Screenshots (headless Chrome): docs/screenshots/desktop.png, mobile.png, habitat.png, panels.png. Mobile layout checked: map on top, panels below.
-- "Zero encounters": wrong for longer windows (22 in two years, 10 records in the last 90 days). "Mid-October end": my 1,000-event cap. Both fixed and documented in docs/DATA_NOTES.md.
-- Gear filter now applies to vessel dots (gear from GFW vessel identity). Port names cleaned; offshore anchorages no longer drawn as ports.
-- Data freshness now comes from GFW's own dataset end date (2026-12-11).
+## What works (verified)
+- 19 automated tests pass (`apps/api/tests`): date validation, previous-period maths, CSV credit and limits, EEZ-edge distance, event clipping,
+  flag rules (gaps, loitering, encounters dedupe, MPA box, edge), no accusatory words in flag text, open-water mask, habitat comparison sums,
+  port classification, vessel last position and distance to shore. Tests use fake events and an isolated cache: they never call GFW or touch real data.
+- Timing on the default range after warm-up: effort 0.1 s, vessels/flags/detections <0.03 s, habitat 0.3 s, summary 1.8 s. Cold custom ranges: ~20-60 s for the slowest panels.
+- Habitat now draws only over open water inside the EEZ (docs/screenshots/habitat.png). Mask is checked by tests (open sea in, inland and Lake Volta out).
+- Keyboard: 70 tab stops in a sensible order, "Skip to map" link, visible focus ring (teal) on buttons, links, inputs and charts, buttons for all lists.
+- Contrast: every text colour on the navy panels is at least 5.7:1 (most 8:1 or more); chips and inputs use a lighter border (about 4.4:1 vs. the page).
+- Desktop and mobile re-checked in headless Chrome; new screenshots in docs/screenshots (desktop, mobile, habitat, loading).
+- Static export and `VITE_STATIC=1` build still work. Normal build works.
 
-## What works
-- Phase 1-2: map, EEZ, ports, effort, date and gear filters, tiles, chart, hover card, vessel panel, near-shore list.
-- Phase 3: watch flags (gaps, loitering, encounters, EEZ edge, MPA extent, port activity) with map layer and list.
-- Phase 4: SST and chlorophyll layers plus effort-vs-area comparison chart.
-- Phase 5: radar detections (881 unmatched / 1,548 matched in the default window).
-- Phase 6: period comparison, CSV and PDF download, static export, README.
-
-## What failed / skipped
-- AISStream: no key, skipped (step 1). Live positions not added.
-- Vessel tracks: not accessible, so "moving together" is not built.
-- Official MPA polygon: not found.
-- Chlorophyll lags by weeks (ends ~2026-11-12), so the chlorophyll window is clipped to that.
-- Habitat and summary calls are slow when cold (up to ~2 min); the NOAA server can 502 (the UI says so; reload retries). Habitat is cached on disk.
-- Habitat cells also draw over lakes and coast. EEZ-edge distance ignores coastline by a segment-length heuristic (>8 km segments).
-- Sentinel own processing: skipped as requested. No automated tests were written; checks were by API calls and screenshots.
-- docs/design/overview.png still does not exist, so the design is my own navy/blue/teal take.
-- Not in this repo: Vessels "moving together", Copernicus layers, deployment.
+## What failed / skipped / caveats
+- AISStream: skipped (no key). Vessel positions remain last fishing-event positions.
+- Vessel tracks: still 403/404, so no "moving together".
+- Official MPA polygon: still not found; only the published extent box is drawn and labelled approximate.
+- The first request for a new custom date range is still slow (20-60 s for habitat, flags, summary) because GFW and NOAA are slow. It is now visibly in progress, not broken.
+- Habitat cells are clipped to the EEZ, so no habitat colour shows outside it (including the neighbouring countries' waters).
+- Screen-reader support is basic (labels, roles, live status); the map itself is not keyboard-navigable, the lists beside it are.
+- Tests cover the data logic only; there are no front-end tests.
+- `docs/design/overview.png` still does not exist.
 
 ## Next steps
-1. Add docs/design/overview.png so the design can be matched.
-2. Get an AISStream key and run the 10-15 minute Ghana coverage test.
-3. Ask Ghana's Fisheries Commission for the MPA coordinate schedule, then draw the true boundary.
-4. Add tests, and pre-warm the cache (or run export_static.py on a schedule).
+1. Get an AISStream key and run the 10-15 min Ghana test; add live positions only if coverage is good.
+2. Request the gazetted MPA coordinate schedule from Ghana's Fisheries Commission and draw the true polygon.
+3. Add front-end tests; add the design image so the styling can be matched.
 
 ## Logins you must do
-- None required. Optional: AISSTREAM_API_KEY (aisstream.io) for live AIS; Copernicus Marine account for currents.
-- To run: see README.md.
+- None required. Optional: `AISSTREAM_API_KEY` (aisstream.io) for step 3 of this brief, Copernicus Marine for currents.
