@@ -5,6 +5,7 @@ import { Bar, BarChart, CartesianGrid, Legend, ResponsiveContainer, Tooltip, XAx
 type Cell = { lat: number; lon: number; gear: string; hours: number }
 type Vessel = { id: string; name: string; flag: string | null; type: string | null; ssvid: string | null; gear: string | null; events: number; hours: number; last: string; lat: number; lon: number; shore_km: number | null }
 type Port = { name: string; kind: string; lat: number; lon: number; visits: number }
+type Flag = { id: string; kind: string; title: string; detail: string; lat: number; lon: number; when: string; vessel: string | null }
 type Monthly = { month: string; gear: string; hours: number }
 
 const iso = (d: Date) => d.toISOString().slice(0, 10)
@@ -23,6 +24,7 @@ export default function App() {
   const [cells, setCells] = useState<Cell[]>([]); const [vessels, setVessels] = useState<Vessel[]>([])
   const [ports, setPorts] = useState<Port[]>([]); const [monthly, setMonthly] = useState<Monthly[]>([])
   const [loading, setLoading] = useState(true); const [err, setErr] = useState('')
+  const [flags, setFlags] = useState<Flag[]>([]); const [flagKind, setFlagKind] = useState('all'); const [mpa, setMpa] = useState<{ lat: number[]; lon: number[] } | null>(null)
   const [sel, setSel] = useState<Vessel | null>(null)
   const mapEl = useRef<HTMLDivElement>(null); const map = useRef<maplibregl.Map | null>(null); const ready = useRef(false)
   const vesselsRef = useRef<Vessel[]>([])
@@ -34,6 +36,7 @@ export default function App() {
     Promise.all([get<{ cells: Cell[] }>(`/api/effort?${q}`), get<{ vessels: Vessel[] }>(`/api/vessels?${q}`), get<{ ports: Port[] }>(`/api/ports?${q}`), get<{ rows: Monthly[] }>(`/api/effort/monthly?${q}`)])
       .then(([e, v, p, m]) => { setCells(e.cells); setVessels(v.vessels); vesselsRef.current = v.vessels; setPorts(p.ports); setMonthly(m.rows) })
       .catch(e => setErr(String(e))).finally(() => setLoading(false))
+    get<{ flags: Flag[]; mpa_extent: { lat: number[]; lon: number[] } }>(`/api/flags?${q}`).then(f => { setFlags(f.flags); setMpa(f.mpa_extent) }).catch(() => setFlags([]))
   }, [start, end])
 
   const gears = useMemo(() => [...new Set([...cells.map(c => c.gear), ...vessels.map(v => v.gear).filter(Boolean) as string[]])].sort(), [cells, vessels])
@@ -42,6 +45,8 @@ export default function App() {
   const totalHours = Math.round(shown.reduce((s, c) => s + c.hours, 0))
   const lastEvent = vessels.reduce((m, v) => (v.last > m ? v.last : m), '')
   const nearShore = useMemo(() => [...shownVessels].filter(v => v.shore_km != null).sort((a, b) => a.shore_km! - b.shore_km!).slice(0, 8), [shownVessels])
+  const flagKinds = useMemo(() => [...new Set(flags.map(f => f.kind))], [flags])
+  const shownFlags = useMemo(() => flags.filter(f => flagKind === 'all' || f.kind === flagKind), [flags, flagKind])
   const chart = useMemo(() => {
     const by: Record<string, Record<string, number>> = {}
     monthly.filter(r => gear === 'all' || r.gear === gear).forEach(r => { (by[r.month] ||= {})[r.gear] = r.hours })
@@ -57,11 +62,14 @@ export default function App() {
       m.addSource('eez', { type: 'geojson', data: '/data/ghana_eez.geojson' })
       m.addLayer({ id: 'eez-fill', type: 'fill', source: 'eez', paint: { 'fill-color': '#0ea5e9', 'fill-opacity': 0.06 } })
       m.addLayer({ id: 'eez-line', type: 'line', source: 'eez', paint: { 'line-color': '#0369a1', 'line-width': 1.5, 'line-dasharray': [3, 2] } })
-      for (const s of ['effort', 'ports', 'vessels']) m.addSource(s, { type: 'geojson', data: { type: 'FeatureCollection', features: [] } })
+      for (const s of ['effort', 'ports', 'vessels', 'flags', 'mpa']) m.addSource(s, { type: 'geojson', data: { type: 'FeatureCollection', features: [] } })
       m.addLayer({ id: 'effort', type: 'circle', source: 'effort', paint: { 'circle-radius': ['interpolate', ['linear'], ['zoom'], 5, 1.5, 9, 6], 'circle-color': ['interpolate', ['linear'], ['get', 'hours'], 0, '#5eead4', 5, '#14b8a6', 20, '#0f766e', 60, '#134e4a'], 'circle-opacity': 0.7 } })
       m.addLayer({ id: 'ports', type: 'circle', source: 'ports', paint: { 'circle-radius': 5, 'circle-color': '#0b1f3a', 'circle-stroke-color': '#fff', 'circle-stroke-width': 2 } })
       m.addLayer({ id: 'port-label', type: 'symbol', source: 'ports', layout: { 'text-field': ['get', 'name'], 'text-size': 11, 'text-offset': [0, 1.1], 'text-font': ['Noto Sans Regular'] }, paint: { 'text-color': '#0b1f3a', 'text-halo-color': '#fff', 'text-halo-width': 1.5 } })
       m.addLayer({ id: 'vessels', type: 'circle', source: 'vessels', paint: { 'circle-radius': 5, 'circle-color': '#f59e0b', 'circle-stroke-color': '#0b1f3a', 'circle-stroke-width': 1.5 } })
+      m.addLayer({ id: 'mpa-line', type: 'line', source: 'mpa', paint: { 'line-color': '#a855f7', 'line-width': 2, 'line-dasharray': [1, 2] } })
+      m.addLayer({ id: 'flags', type: 'circle', source: 'flags', paint: { 'circle-radius': 6, 'circle-color': '#a855f7', 'circle-stroke-color': '#fff', 'circle-stroke-width': 2 } })
+      m.on('click', 'flags', e => { const p = e.features![0].properties as any; new maplibregl.Popup({ offset: 8 }).setLngLat((e.features![0].geometry as any).coordinates).setHTML(`<b>${p.title}</b><br/>${p.vessel ?? ''} ${p.when}<br/>${p.detail}<br/><i>Indicator to review, not an accusation.</i>`).addTo(m) })
       const pop = new maplibregl.Popup({ closeButton: false, closeOnClick: false, offset: 8 })
       m.on('mousemove', 'vessels', e => {
         m.getCanvas().style.cursor = 'pointer'; const p = e.features![0].properties as any
@@ -80,8 +88,10 @@ export default function App() {
     const set = (id: string, features: any[]) => (map.current!.getSource(id) as maplibregl.GeoJSONSource).setData({ type: 'FeatureCollection', features })
     set('effort', shown.map(c => ({ type: 'Feature', properties: { hours: c.hours }, geometry: { type: 'Point', coordinates: [c.lon, c.lat] } })))
     set('ports', ports.filter(p => p.kind === 'port').map(p => ({ type: 'Feature', properties: { name: p.name }, geometry: { type: 'Point', coordinates: [p.lon, p.lat] } })))
+    set('flags', shownFlags.filter(f => f.kind !== 'port').map(f => ({ type: 'Feature', properties: f, geometry: { type: 'Point', coordinates: [f.lon, f.lat] } })))
+    if (mpa) { const [[a, b], [c, d]] = [mpa.lat, mpa.lon]; set('mpa', [{ type: 'Feature', properties: {}, geometry: { type: 'LineString', coordinates: [[c, a], [d, a], [d, b], [c, b], [c, a]] } }]) }
     set('vessels', shownVessels.map(v => ({ type: 'Feature', properties: v, geometry: { type: 'Point', coordinates: [v.lon, v.lat] } })))
-  }, [shown, ports, shownVessels, tick])
+  }, [shown, ports, shownVessels, shownFlags, mpa, tick])
 
   const Tile = ({ label, value, sub }: { label: string; value: string; sub?: string }) => (
     <div className="rounded-lg bg-[#10294a] border border-[#1e4976] p-3"><div className="text-xs text-sky-300">{label}</div><div className="text-2xl font-semibold text-teal-300">{value}</div>{sub && <div className="text-[11px] text-slate-400">{sub}</div>}</div>)
@@ -108,6 +118,10 @@ export default function App() {
             {chartGears.map((g, i) => <Bar key={g} isAnimationActive={false} dataKey={g} name={nice(g)} stackId="a" fill={GEAR_COLORS[i % GEAR_COLORS.length]} />)}</BarChart></ResponsiveContainer></div></section>
         <section><h2 className="text-sm font-semibold text-sky-200 mb-1">Closest to shore (last fishing event)</h2>
           <ul className="text-sm divide-y divide-[#1e4976]">{nearShore.map(v => <li key={v.id}><button onClick={() => { setSel(v); map.current?.flyTo({ center: [v.lon, v.lat], zoom: 9 }) }} className="w-full text-left py-1.5 hover:text-teal-300 focus:outline focus:outline-teal-400 flex justify-between"><span>{v.name}</span><span className="text-slate-400">{v.shore_km} km</span></button></li>)}</ul></section>
+        <section aria-label="Watch flags"><h2 className="text-sm font-semibold text-sky-200">Watch flags <span className="font-normal text-slate-400">({shownFlags.length})</span></h2>
+          <p className="text-[11px] text-slate-400 mb-1">Indicators to review, never accusations. Purple dashed box: published extent of the Greater Cape Three Points MPA (approximate; the legal polygon is not available). “Moving together” is not shown: it needs vessel tracks we cannot access.</p>
+          <div className="flex flex-wrap gap-1 mb-1">{['all', ...flagKinds].map(k => <button key={k} onClick={() => setFlagKind(k)} aria-pressed={flagKind === k} className={`px-2 py-0.5 rounded-full text-xs border ${flagKind === k ? 'bg-teal-500 text-[#0b1f3a] border-teal-300' : 'border-[#1e4976] text-sky-200'}`}>{k}</button>)}</div>
+          <ul className="max-h-60 overflow-y-auto text-sm divide-y divide-[#1e4976]">{shownFlags.map((f, i) => <li key={f.id + i}><button onClick={() => map.current?.flyTo({ center: [f.lon, f.lat], zoom: 8 })} className="w-full text-left py-1.5 hover:text-teal-300 focus:outline focus:outline-teal-400"><span className="text-purple-300">{f.title}</span>{f.vessel ? ` · ${f.vessel}` : ''}<div className="text-[11px] text-slate-400">{f.when} · {f.detail}</div></button></li>)}</ul></section>
         {sel && <section aria-label="Vessel panel" className="rounded-lg border border-teal-500 bg-[#10294a] p-3 text-sm space-y-1">
           <div className="flex justify-between"><h2 className="font-semibold text-teal-300">{sel.name}</h2><button onClick={() => setSel(null)} aria-label="Close vessel panel">✕</button></div>
           <div>Flag: {sel.flag ?? 'n/a'} · Type: {sel.type ?? 'n/a'} · Gear: {sel.gear ? nice(sel.gear) : 'n/a'} · MMSI: {sel.ssvid ?? 'n/a'}</div>
@@ -121,6 +135,6 @@ export default function App() {
         </footer>
       </aside>
       <main className="flex-1 min-h-[50vh] order-1 md:order-2 relative"><div className="absolute inset-0"><div ref={mapEl} className="w-full h-full" role="img" aria-label="Map of Ghana's EEZ with fishing effort, ports and vessels" /></div>
-        <div className="absolute top-2 left-2 bg-white/90 text-[#0b1f3a] text-[11px] rounded p-2">Teal: fishing effort · Amber: vessels · White dots: ports · Dashed: Ghana EEZ</div></main>
+        <div className="absolute top-2 left-2 bg-white/90 text-[#0b1f3a] text-[11px] rounded p-2">Teal: fishing effort · Amber: vessels · Purple: watch flags · Dark dots: ports · Dashed: Ghana EEZ</div></main>
     </div>)
 }
