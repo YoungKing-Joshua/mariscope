@@ -1,5 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import * as maplibregl from 'maplibre-gl'
+// Bundle the worker with its shared chunk so it also loads in production builds.
+import workerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?worker&url'
+maplibregl.setWorkerUrl(workerUrl)
 import { Bar, BarChart, CartesianGrid, Legend, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
 
 type Cell = { lat: number; lon: number; gear: string; hours: number }
@@ -15,20 +18,25 @@ const iso = (d: Date) => d.toISOString().slice(0, 10)
 const GEAR_COLORS = ['#14b8a6', '#38bdf8', '#6366f1', '#f59e0b', '#f472b6', '#a3e635', '#94a3b8']
 const nice = (g: string) => g.replace(/_/g, ' ')
 
+// VITE_STATIC=1 builds read saved JSON (apps/api/export_static.py) instead of calling the API.
+const STATIC = import.meta.env.VITE_STATIC === '1'
+const BASE = import.meta.env.BASE_URL
+const reportUrl = (ext: 'csv' | 'pdf', s: string, e: string) => (STATIC ? `${BASE}data/static/report.${ext}` : `/api/report.${ext}?start=${s}&end=${e}`)
 async function get<T>(url: string): Promise<T> {
+  if (STATIC) url = `${BASE}data/static/${url.replace('/api/', '').split('?')[0].replace('/', '-')}.json`
   const r = await fetch(url); if (!r.ok) throw new Error(`${url} -> ${r.status}`); return r.json()
 }
 
 export default function App() {
-  const [latestStr, setLatestStr] = useState('')
+  const [latestStr, setLatestStr] = useState(''); const [generated, setGenerated] = useState('')
   const [end, setEnd] = useState(''); const [start, setStart] = useState('')
-  useEffect(() => { get<{ data_end: string }>('/api/meta').then(m => { setLatestStr(m.data_end); setEnd(m.data_end); setStart(iso(new Date(new Date(m.data_end).getTime() - 90 * 864e5))) }).catch(e => setErr(String(e))) }, [])
+  useEffect(() => { get<{ data_end: string; period?: string[]; generated?: string }>('/api/meta').then(m => { setLatestStr(m.data_end); setGenerated(m.generated ?? ''); setEnd(m.period ? m.period[1] : m.data_end); setStart(m.period ? m.period[0] : iso(new Date(new Date(m.data_end).getTime() - 90 * 864e5))) }).catch(e => setErr(String(e))) }, [])
   const [gear, setGear] = useState('all')
   const [cells, setCells] = useState<Cell[]>([]); const [vessels, setVessels] = useState<Vessel[]>([])
   const [ports, setPorts] = useState<Port[]>([]); const [monthly, setMonthly] = useState<Monthly[]>([])
   const [loading, setLoading] = useState(true); const [err, setErr] = useState('')
   const [flags, setFlags] = useState<Flag[]>([]); const [flagKind, setFlagKind] = useState('all'); const [mpa, setMpa] = useState<{ lat: number[]; lon: number[] } | null>(null)
-  const [hab, setHab] = useState<Hab | null>(null); const [habLoading, setHabLoading] = useState(false); const [layer, setLayer] = useState<'none' | 'sst' | 'chl'>('none')
+  const [hab, setHab] = useState<Hab | null>(null); const [habLoading, setHabLoading] = useState(false); const [habErr, setHabErr] = useState(false); const [layer, setLayer] = useState<'none' | 'sst' | 'chl'>('none')
   const [det, setDet] = useState<{ unmatched: Det[]; unmatched_total: number; matched_total: number; note: string } | null>(null)
   const [showDet, setShowDet] = useState(true)
   const [sumRows, setSumRows] = useState<SumRow[] | null>(null); const [prevPeriod, setPrevPeriod] = useState('')
@@ -46,7 +54,7 @@ export default function App() {
     setDet(null); get<any>(`/api/detections?${q}`).then(setDet).catch(() => setDet(null))
     setSumRows(null); get<any>(`/api/summary?${q}`).then(s => { setSumRows(s.rows); setPrevPeriod(s.previous.period.join(' → ')) }).catch(() => setSumRows(null))
     setHab(null); setHabLoading(true)
-    get<Hab>(`/api/habitat?${q}`).then(setHab).catch(() => setHab(null)).finally(() => setHabLoading(false))
+    get<Hab>(`/api/habitat?${q}`).then(h => { setHab(h); setHabErr(false) }).catch(() => { setHab(null); setHabErr(true) }).finally(() => setHabLoading(false))
     get<{ flags: Flag[]; mpa_extent: { lat: number[]; lon: number[] } }>(`/api/flags?${q}`).then(f => { setFlags(f.flags); setMpa(f.mpa_extent) }).catch(() => setFlags([]))
   }, [start, end])
 
@@ -70,7 +78,7 @@ export default function App() {
     const m = new maplibregl.Map({ container: mapEl.current!, style: 'https://tiles.openfreemap.org/styles/positron', bounds: [[-3.8, 1.6], [1.8, 6.4]], fitBoundsOptions: { padding: 20 } })
     map.current = m; m.addControl(new maplibregl.NavigationControl(), 'top-right')
     m.on('load', () => {
-      m.addSource('eez', { type: 'geojson', data: '/data/ghana_eez.geojson' })
+      m.addSource('eez', { type: 'geojson', data: `${BASE}data/ghana_eez.geojson` })
       m.addLayer({ id: 'eez-fill', type: 'fill', source: 'eez', paint: { 'fill-color': '#0ea5e9', 'fill-opacity': 0.06 } })
       m.addLayer({ id: 'eez-line', type: 'line', source: 'eez', paint: { 'line-color': '#0369a1', 'line-width': 1.5, 'line-dasharray': [3, 2] } })
       for (const s of ['habitat', 'effort', 'ports', 'vessels', 'flags', 'mpa', 'det']) m.addSource(s, { type: 'geojson', data: { type: 'FeatureCollection', features: [] } })
@@ -79,7 +87,7 @@ export default function App() {
       m.addLayer({ id: 'ports', type: 'circle', source: 'ports', paint: { 'circle-radius': 5, 'circle-color': '#0b1f3a', 'circle-stroke-color': '#fff', 'circle-stroke-width': 2 } })
       m.addLayer({ id: 'port-label', type: 'symbol', source: 'ports', layout: { 'text-field': ['get', 'name'], 'text-size': 11, 'text-offset': [0, 1.1], 'text-font': ['Noto Sans Regular'] }, paint: { 'text-color': '#0b1f3a', 'text-halo-color': '#fff', 'text-halo-width': 1.5 } })
       m.addLayer({ id: 'vessels', type: 'circle', source: 'vessels', paint: { 'circle-radius': 5, 'circle-color': '#f59e0b', 'circle-stroke-color': '#0b1f3a', 'circle-stroke-width': 1.5 } })
-      m.addLayer({ id: 'det', type: 'circle', source: 'det', paint: { 'circle-radius': 5, 'circle-color': 'rgba(0,0,0,0)', 'circle-stroke-color': '#ef4444', 'circle-stroke-width': 2 } })
+      m.addLayer({ id: 'det', type: 'circle', source: 'det', paint: { 'circle-radius': 4, 'circle-color': 'rgba(0,0,0,0)', 'circle-stroke-color': '#ef4444', 'circle-stroke-width': 1.2, 'circle-stroke-opacity': 0.7 } })
       m.addLayer({ id: 'mpa-line', type: 'line', source: 'mpa', paint: { 'line-color': '#a855f7', 'line-width': 2, 'line-dasharray': [1, 2] } })
       m.addLayer({ id: 'flags', type: 'circle', source: 'flags', paint: { 'circle-radius': 6, 'circle-color': '#a855f7', 'circle-stroke-color': '#fff', 'circle-stroke-width': 2 } })
       m.on('click', 'flags', e => { const p = e.features![0].properties as any; new maplibregl.Popup({ offset: 8 }).setLngLat((e.features![0].geometry as any).coordinates).setHTML(`<b>${p.title}</b><br/>${p.vessel ?? ''} ${p.when}<br/>${p.detail}<br/><i>Indicator to review, not an accusation.</i>`).addTo(m) })
@@ -120,9 +128,10 @@ export default function App() {
     <div className="h-full flex flex-col md:flex-row">
       <aside className="md:w-[420px] md:h-full overflow-y-auto p-4 space-y-4 bg-[#0b1f3a] order-2 md:order-1">
         <header><h1 className="text-2xl font-bold tracking-wide text-teal-300">MARISCOPE</h1><p className="text-sm text-sky-200">Ghana maritime observation: recent activity, not live tracking.</p></header>
+        {STATIC && <p className="text-xs text-amber-300">Saved snapshot{generated ? ` generated ${generated}` : ''}: the period is fixed. Run the API for other dates.</p>}
         <section className="grid grid-cols-2 gap-2 text-sm">
-          <label className="text-sky-200">From<input type="date" value={start} max={end} onChange={e => setStart(e.target.value)} className="w-full mt-1 rounded bg-[#10294a] border border-[#1e4976] p-1" /></label>
-          <label className="text-sky-200">To<input type="date" value={end} min={start} max={latestStr} onChange={e => setEnd(e.target.value)} className="w-full mt-1 rounded bg-[#10294a] border border-[#1e4976] p-1" /></label>
+          <label className="text-sky-200">From<input type="date" disabled={STATIC} value={start} max={end} onChange={e => setStart(e.target.value)} className="w-full mt-1 rounded bg-[#10294a] border border-[#1e4976] p-1" /></label>
+          <label className="text-sky-200">To<input type="date" disabled={STATIC} value={end} min={start} max={latestStr} onChange={e => setEnd(e.target.value)} className="w-full mt-1 rounded bg-[#10294a] border border-[#1e4976] p-1" /></label>
           <label className="col-span-2 text-sky-200">Gear<select value={gear} onChange={e => setGear(e.target.value)} className="w-full mt-1 rounded bg-[#10294a] border border-[#1e4976] p-1"><option value="all">All gear</option>{gears.map(g => <option key={g} value={g}>{nice(g)}</option>)}</select></label>
         </section>
         {loading && <p role="status" className="text-sm text-teal-300">Loading real GFW data…</p>}
@@ -147,6 +156,7 @@ export default function App() {
           <p className="text-[11px] text-slate-400 mb-1">Sea-surface temperature and chlorophyll describe habitat conditions. They are NOT fish locations.</p>
           <div className="flex gap-1 mb-1" role="group" aria-label="Habitat map layer">{(['none', 'sst', 'chl'] as const).map(l => <button key={l} onClick={() => setLayer(l)} aria-pressed={layer === l} className={`px-2 py-0.5 rounded-full text-xs border ${layer === l ? 'bg-teal-500 text-[#0b1f3a] border-teal-300' : 'border-[#1e4976] text-sky-200'}`}>{l === 'none' ? 'Off' : l === 'sst' ? 'Sea temp' : 'Chlorophyll'}</button>)}</div>
           {habLoading && <p role="status" className="text-xs text-teal-300">Loading NOAA habitat data (first load can take 1–2 min)…</p>}
+          {habErr && <p role="alert" className="text-xs text-amber-300">Habitat data unavailable: the NOAA ERDDAP server did not answer. Reload to retry; successful results are cached.</p>}
           {hab && <>
             <p className="text-[11px] text-slate-400">SST {hab.sst.period.join(' → ')} · chlorophyll {hab.chl.period.join(' → ')}. Sources: NOAA CoastWatch ERDDAP (NASA JPL MUR SST; NOAA VIIRS chlorophyll). Clouds leave chlorophyll gaps.</p>
             {(layer === 'chl' ? ['chl'] : ['sst']).map(v => <div key={v} className="h-44 bg-[#10294a] rounded-lg p-2 mt-1"><ResponsiveContainer><BarChart data={hab.comparison[v as 'sst' | 'chl']}><CartesianGrid stroke="#1e4976" strokeDasharray="3 3" /><XAxis dataKey="bin" stroke="#94a3b8" fontSize={10} /><YAxis stroke="#94a3b8" fontSize={10} unit="%" /><Tooltip contentStyle={{ background: '#0b1f3a', border: '1px solid #14b8a6' }} /><Legend wrapperStyle={{ fontSize: 11 }} /><Bar isAnimationActive={false} dataKey="area_pct" name="% of sea area" fill="#38bdf8" /><Bar isAnimationActive={false} dataKey="effort_pct" name="% of fishing effort" fill="#14b8a6" /></BarChart></ResponsiveContainer></div>)}
@@ -167,7 +177,7 @@ export default function App() {
           {sumRows ? <><p className="text-[11px] text-slate-400 mb-1">{start} → {end} compared with the previous period of equal length ({prevPeriod}).</p>
             <table className="w-full text-xs"><thead><tr className="text-slate-400 text-left"><th scope="col">Metric</th><th scope="col" className="text-right">Now</th><th scope="col" className="text-right">Before</th><th scope="col" className="text-right">Change</th></tr></thead>
               <tbody>{sumRows.map(r => <tr key={r.metric} className="border-t border-[#1e4976]"><td className="py-0.5">{r.metric}</td><td className="text-right">{r.current.toLocaleString()}</td><td className="text-right">{r.previous.toLocaleString()}</td><td className="text-right text-teal-300">{r.change}</td></tr>)}</tbody></table></> : <p className="text-xs text-slate-400">Computing comparison (first run takes a minute or two)…</p>}
-          <div className="flex gap-2 mt-2"><a className="px-3 py-1 rounded bg-teal-500 text-[#0b1f3a] text-sm font-medium" href={`/api/report.csv?start=${start}&end=${end}`}>Download CSV</a><a className="px-3 py-1 rounded bg-teal-500 text-[#0b1f3a] text-sm font-medium" href={`/api/report.pdf?start=${start}&end=${end}`}>Download PDF</a></div>
+          <div className="flex gap-2 mt-2"><a className="px-3 py-1 rounded bg-teal-500 text-[#0b1f3a] text-sm font-medium" href={reportUrl('csv', start, end)}>Download CSV</a><a className="px-3 py-1 rounded bg-teal-500 text-[#0b1f3a] text-sm font-medium" href={reportUrl('pdf', start, end)}>Download PDF</a></div>
         </section>
         <footer className="text-[11px] text-slate-400 space-y-1 pt-2 border-t border-[#1e4976]">
           <p>Powered by <a className="underline text-sky-300" href="https://globalfishingwatch.org" target="_blank" rel="noreferrer">Global Fishing Watch</a>. EEZ: Marine Regions (CC-BY). Basemap: OpenFreeMap / OpenStreetMap.</p>
