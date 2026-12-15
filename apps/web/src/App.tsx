@@ -18,7 +18,7 @@ type Monthly = { month: string; gear: string; hours: number }
 
 const GEAR_COLORS = ['#14b8a6', '#38bdf8', '#6366f1', '#f59e0b', '#f472b6', '#a3e635', '#94a3b8']
 const nice = (g: string) => g.replace(/_/g, ' ')
-const chip = (on: boolean) => `px-2 py-0.5 rounded-full text-xs border ${on ? 'bg-teal-500 text-[#0b1f3a] border-teal-300 font-medium' : 'border-[#3b6a99] text-sky-100'}`
+const chip = (on: boolean) => `px-2 py-0.5 rounded-full text-xs border ${on ? 'bg-teal-500 text-[#0b1f3a] border-teal-300 font-medium' : 'border-[#6b9bd1] text-sky-100'}`
 const dayShift = (d: string, n: number) => new Date(new Date(d + 'T00:00:00Z').getTime() + n * 864e5).toISOString().slice(0, 10)
 
 export default function App() {
@@ -86,7 +86,7 @@ export default function App() {
       m.addLayer({ id: 'eez-fill', type: 'fill', source: 'eez', paint: { 'fill-color': '#0ea5e9', 'fill-opacity': 0.06 } })
       m.addLayer({ id: 'eez-line', type: 'line', source: 'eez', paint: { 'line-color': '#0369a1', 'line-width': 1.5, 'line-dasharray': [3, 2] } })
       for (const s of ['habitat', 'effort', 'ports', 'vessels', 'flags', 'mpa', 'det']) m.addSource(s, { type: 'geojson', data: { type: 'FeatureCollection', features: [] } })
-      m.addLayer({ id: 'habitat', type: 'fill', source: 'habitat', paint: { 'fill-color': ['interpolate', ['linear'], ['get', 'v'], 0, '#1e3a8a'], 'fill-opacity': 0.55 } })
+      m.addLayer({ id: 'habitat', type: 'fill', source: 'habitat', paint: { 'fill-color': ['interpolate', ['linear'], ['get', 'v'], 0, '#1e3a8a'], 'fill-opacity': 0.55, 'fill-antialias': false } })
       m.addLayer({ id: 'effort', type: 'circle', source: 'effort', paint: { 'circle-radius': ['interpolate', ['linear'], ['zoom'], 5, 1.5, 9, 6], 'circle-color': ['interpolate', ['linear'], ['get', 'hours'], 0, '#5eead4', 5, '#14b8a6', 20, '#0f766e', 60, '#134e4a'], 'circle-opacity': 0.7 } })
       m.addLayer({ id: 'ports', type: 'circle', source: 'ports', paint: { 'circle-radius': 5, 'circle-color': '#0b1f3a', 'circle-stroke-color': '#fff', 'circle-stroke-width': 2 } })
       m.addLayer({ id: 'port-label', type: 'symbol', source: 'ports', layout: { 'text-field': ['get', 'name'], 'text-size': 11, 'text-offset': [0, 1.1], 'text-font': ['Noto Sans Regular'] }, paint: { 'text-color': '#0b1f3a', 'text-halo-color': '#fff', 'text-halo-width': 1.5 } })
@@ -142,7 +142,7 @@ export default function App() {
     set('vessels', shownVessels.map(v => ({ type: 'Feature', properties: v, geometry: { type: 'Point', coordinates: [v.lon, v.lat] } })))
   }, [shown, ports, shownVessels, shownFlags, mpa, hab, layer, det, showDet, tick])
 
-  const input = 'w-full mt-1 rounded bg-[#10294a] border border-[#3b6a99] p-1 text-slate-100 disabled:opacity-60'
+  const input = 'w-full mt-1 rounded bg-[#10294a] border border-[#6b9bd1] p-1 text-slate-100 disabled:opacity-60'
   const panelsLoading = effort.status === 'loading'
   return (
     <div className="h-full flex flex-col md:flex-row">
@@ -189,7 +189,7 @@ export default function App() {
             {(layer === 'chl' ? ['chl'] : ['sst']).map(v => <div key={v} className="h-44 bg-[#10294a] rounded-lg p-2 mt-1"><ResponsiveContainer><BarChart data={h.comparison[v as 'sst' | 'chl']}><CartesianGrid stroke="#1e4976" strokeDasharray="3 3" /><XAxis dataKey="bin" stroke="#cbd5e1" fontSize={10} /><YAxis stroke="#cbd5e1" fontSize={10} unit="%" /><Tooltip contentStyle={{ background: '#0b1f3a', border: '1px solid #14b8a6' }} /><Legend wrapperStyle={{ fontSize: 11 }} /><Bar isAnimationActive={false} dataKey="area_pct" name="% of sea area" fill="#38bdf8" /><Bar isAnimationActive={false} dataKey="effort_pct" name="% of fishing effort" fill="#14b8a6" /></BarChart></ResponsiveContainer></div>)}
             <p className="text-[11px] text-slate-300 mt-1">{layer === 'chl' ? 'Chlorophyll (mg m⁻³)' : 'Sea temperature (°C)'}: where fishing effort sits compared with the share of sea in each range. An association only, not a cause or a fish location.</p></>}</Panel>
         </section>
-        <Panel title={<>Watch flags <span className="font-normal text-slate-300">({shownFlags.length})</span></>} api={flagsApi} h="h-40" slow="Building flags from GFW events. First time for a new range can take up to a minute.">{() => <>
+        <Panel title={<>Watch flags{flagsApi.status === 'ok' && <span className="font-normal text-slate-300"> ({shownFlags.length})</span>}</>} api={flagsApi} h="h-40" slow="Building flags from GFW events. First time for a new range can take up to a minute.">{() => <>
           <p className="text-[11px] text-slate-300 mb-1">Indicators to review, not findings and never accusations: each has innocent explanations. Purple dashed box: published extent of the Greater Cape Three Points MPA, approximate (the legal boundary is not available as map data). “Moving together” is not shown: it needs vessel tracks we cannot access.</p>
           <div className="flex flex-wrap gap-1 mb-1" role="group" aria-label="Flag type">{['all', ...flagKinds].map(k => <button key={k} onClick={() => setFlagKind(k)} aria-pressed={flagKind === k} className={chip(flagKind === k)}>{k}</button>)}</div>
           <ul className="max-h-60 overflow-y-auto text-sm divide-y divide-[#1e4976]">{shownFlags.map((f, i) => <li key={f.id + i}><button onClick={() => map.current?.flyTo({ center: [f.lon, f.lat], zoom: 8 })} className="w-full text-left py-1.5 hover:text-teal-300"><span className="text-purple-300">{f.title}</span>{f.vessel ? ` · ${f.vessel}` : ''}<div className="text-[11px] text-slate-300">{f.when} · {f.detail}</div></button></li>)}</ul></>}</Panel>
@@ -205,6 +205,6 @@ export default function App() {
       </aside>
       <main className="flex-1 min-h-[50vh] order-1 md:order-2 relative" id="map"><div className="absolute inset-0"><div ref={mapEl} className="w-full h-full" role="img" aria-label="Map of Ghana's EEZ with fishing effort, ports, vessels and watch flags. The same information is in the lists beside it." /></div>
         <div className="absolute top-2 left-2 bg-white/90 text-[#0b1f3a] text-[11px] rounded p-2 max-w-[70%]">Teal: fishing effort · Amber: vessels · Purple: watch flags · Dark dots: ports · Dashed: Ghana EEZ{panelsLoading ? ' · loading…' : ''}</div>
-        <div className="absolute bottom-6 left-2 right-2 sm:right-auto sm:max-w-md bg-[#0b1f3a]/90 text-slate-100 text-[11px] rounded p-2 border border-[#1e4976]">Indicators to review, not accusations. “Apparent fishing” is an algorithm estimate. AIS misses most canoes and small boats. Data lags ~72 h. Protected-area box is approximate.</div></main>
+        <div className="absolute bottom-14 sm:bottom-6 left-2 right-2 sm:right-auto sm:max-w-md bg-[#0b1f3a]/90 text-slate-100 text-[11px] rounded p-2 border border-[#1e4976]">Indicators to review, not accusations. “Apparent fishing” is an algorithm estimate. AIS misses most canoes and small boats. Data lags ~72 h. Protected-area box is approximate.</div></main>
     </div>)
 }

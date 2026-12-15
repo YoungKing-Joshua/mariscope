@@ -4,4 +4,4 @@ html,body,#root{height:100%;margin:0}
 body{font-family:system-ui,sans-serif;background:#0b1f3a;color:#e6f0fa}
 .maplibregl-popup-content{background:#0b1f3a;color:#e6f0fa;border:1px solid #14b8a6;border-radius:8px;font-size:12px}
 .maplibregl-popup-tip{display:none}
-:where(button, a, input, select):focus-visible{outline:2px solid #5eead4;outline-offset:2px}
+:where(button, a, input, select, svg):focus-visible{outline:2px solid #5eead4;outline-offset:2px}
