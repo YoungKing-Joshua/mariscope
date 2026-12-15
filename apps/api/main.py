@@ -99,3 +99,11 @@ def flags_ep(start: str, end: str):
                 "mpa_note": "Published extent only (bounding box). No official GIS polygon found; the legal boundary is not drawn.",
                 "moving_together": "Not available: needs vessel tracks, which this token cannot read."}
     return cached(("flags", start, end), go)
+
+@app.get("/api/habitat")
+def habitat_ep(start: str, end: str):
+    """SST and chlorophyll habitat indicators (NOAA ERDDAP) plus a fishing-effort comparison. Not fish locations."""
+    check(start, end)
+    import habitat as hb
+    h = hb.habitat(start, end)
+    return {**h, "comparison": hb.compare(h, effort_cells(start, end))}
