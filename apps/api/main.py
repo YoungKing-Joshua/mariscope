@@ -107,3 +107,53 @@ def habitat_ep(start: str, end: str):
     import habitat as hb
     h = hb.habitat(start, end)
     return {**h, "comparison": hb.compare(h, effort_cells(start, end))}
+
+def sar(start, end, matched):
+    p = {"spatial-resolution": "HIGH", "temporal-resolution": "ENTIRE", "datasets[0]": "public-global-sar-presence:latest",
+         "date-range": f"{start},{end}", "format": "JSON", "group-by": "FLAG", "filters[0]": f"matched='{'true' if matched else 'false'}'"}
+    d = ok(request("POST", "/4wings/report", params=p, json={"region": {"dataset": EEZ["dataset"], "id": int(EEZ["id"])}}))
+    entries = d.get("entries") or [{}]
+    return next(iter(entries[0].values()), [])
+
+@app.get("/api/detections")
+def detections(start: str, end: str):
+    """GFW SAR (radar) vessel detections. Unmatched = no AIS match: a list to review, not a finding."""
+    check(start, end)
+    def go():
+        import math
+        off = [p for p in ports(start, end)["ports"] if p["kind"] == "offshore"]
+        un = []
+        for x in sar(start, end, False):
+            near = any(math.hypot((x["lat"] - o["lat"]) * 111, (x["lon"] - o["lon"]) * 111 * math.cos(math.radians(x["lat"]))) < 6 for o in off)
+            un.append({"lat": x["lat"], "lon": x["lon"], "detections": x["detections"], "near_offshore": near})
+        ma = sar(start, end, True)
+        return {"unmatched": un, "unmatched_total": sum(u["detections"] for u in un), "matched_total": sum(x["detections"] for x in ma),
+                "note": "SAR scenes do not cover every place and day, and small wooden boats are often not detected. Unmatched means no AIS match was found, which has many innocent causes (AIS off, platforms, weak signal). Items to review only."}
+    return cached(("det", start, end), go)
+
+def _fns():
+    import flags as fl
+    return {"effort_cells": effort_cells, "vessels": vessels, "ports": ports, "flags": flags_ep, "detections": detections}
+
+@app.get("/api/summary")
+def summary_ep(start: str, end: str):
+    """Selected period vs the equal-length period before it."""
+    check(start, end)
+    import reports as rp
+    ps, pe = rp.previous(start, end)
+    cur, prev = rp.summary(start, end, _fns()), rp.summary(ps, pe, _fns())
+    return {"current": cur, "previous": prev, "rows": [{"metric": m, "current": a, "previous": b, "change": c} for m, a, b, c in rp.rows(cur, prev)], "limits": rp.LIMITS, "credit": rp.CREDIT}
+
+@app.get("/api/report.csv")
+def report_csv(start: str, end: str):
+    from fastapi.responses import Response
+    s = summary_ep(start, end)
+    import reports as rp
+    return Response(rp.to_csv(s["current"], s["previous"]), media_type="text/csv", headers={"Content-Disposition": f"attachment; filename=mariscope_{start}_{end}.csv"})
+
+@app.get("/api/report.pdf")
+def report_pdf(start: str, end: str):
+    from fastapi.responses import Response
+    s = summary_ep(start, end)
+    import reports as rp
+    return Response(rp.to_pdf(s["current"], s["previous"]), media_type="application/pdf", headers={"Content-Disposition": f"attachment; filename=mariscope_{start}_{end}.pdf"})
