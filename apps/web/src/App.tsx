@@ -1,0 +1,124 @@
+import { useEffect, useMemo, useRef, useState } from 'react'
+import * as maplibregl from 'maplibre-gl'
+import { Bar, BarChart, CartesianGrid, Legend, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
+
+type Cell = { lat: number; lon: number; gear: string; hours: number }
+type Vessel = { id: string; name: string; flag: string | null; type: string | null; ssvid: string | null; events: number; hours: number; last: string; lat: number; lon: number; shore_km: number | null }
+type Port = { name: string; lat: number; lon: number; visits: number }
+type Monthly = { month: string; gear: string; hours: number }
+
+const iso = (d: Date) => d.toISOString().slice(0, 10)
+const GEAR_COLORS = ['#14b8a6', '#38bdf8', '#6366f1', '#f59e0b', '#f472b6', '#a3e635', '#94a3b8']
+const nice = (g: string) => g.replace(/_/g, ' ')
+
+async function get<T>(url: string): Promise<T> {
+  const r = await fetch(url); if (!r.ok) throw new Error(`${url} -> ${r.status}`); return r.json()
+}
+
+export default function App() {
+  const today = new Date(); const latest = new Date(today.getTime() - 3 * 864e5)
+  const [end, setEnd] = useState(iso(latest))
+  const [start, setStart] = useState(iso(new Date(latest.getTime() - 90 * 864e5)))
+  const [gear, setGear] = useState('all')
+  const [cells, setCells] = useState<Cell[]>([]); const [vessels, setVessels] = useState<Vessel[]>([])
+  const [ports, setPorts] = useState<Port[]>([]); const [monthly, setMonthly] = useState<Monthly[]>([])
+  const [loading, setLoading] = useState(true); const [err, setErr] = useState('')
+  const [sel, setSel] = useState<Vessel | null>(null)
+  const mapEl = useRef<HTMLDivElement>(null); const map = useRef<maplibregl.Map | null>(null); const ready = useRef(false)
+  const vesselsRef = useRef<Vessel[]>([])
+
+  useEffect(() => {
+    setLoading(true); setErr('')
+    const q = `start=${start}&end=${end}`
+    Promise.all([get<{ cells: Cell[] }>(`/api/effort?${q}`), get<{ vessels: Vessel[] }>(`/api/vessels?${q}`), get<{ ports: Port[] }>(`/api/ports?${q}`), get<{ rows: Monthly[] }>(`/api/effort/monthly?${q}`)])
+      .then(([e, v, p, m]) => { setCells(e.cells); setVessels(v.vessels); vesselsRef.current = v.vessels; setPorts(p.ports); setMonthly(m.rows) })
+      .catch(e => setErr(String(e))).finally(() => setLoading(false))
+  }, [start, end])
+
+  const gears = useMemo(() => [...new Set(cells.map(c => c.gear))].sort(), [cells])
+  const shown = useMemo(() => cells.filter(c => gear === 'all' || c.gear === gear), [cells, gear])
+  const totalHours = Math.round(shown.reduce((s, c) => s + c.hours, 0))
+  const lastEvent = vessels.reduce((m, v) => (v.last > m ? v.last : m), '')
+  const nearShore = useMemo(() => [...vessels].filter(v => v.shore_km != null).sort((a, b) => a.shore_km! - b.shore_km!).slice(0, 8), [vessels])
+  const chart = useMemo(() => {
+    const by: Record<string, Record<string, number>> = {}
+    monthly.filter(r => gear === 'all' || r.gear === gear).forEach(r => { (by[r.month] ||= {})[r.gear] = r.hours })
+    return Object.keys(by).sort().map(m => ({ month: m, ...by[m] }))
+  }, [monthly, gear])
+  const chartGears = [...new Set(monthly.map(r => r.gear))].filter(g => gear === 'all' || g === gear)
+
+  // map init
+  useEffect(() => {
+    const m = new maplibregl.Map({ container: mapEl.current!, style: 'https://tiles.openfreemap.org/styles/positron', center: [-1.5, 4.2], zoom: 6 })
+    map.current = m; m.addControl(new maplibregl.NavigationControl(), 'top-right')
+    m.on('load', () => {
+      m.addSource('eez', { type: 'geojson', data: '/data/ghana_eez.geojson' })
+      m.addLayer({ id: 'eez-fill', type: 'fill', source: 'eez', paint: { 'fill-color': '#0ea5e9', 'fill-opacity': 0.06 } })
+      m.addLayer({ id: 'eez-line', type: 'line', source: 'eez', paint: { 'line-color': '#0369a1', 'line-width': 1.5, 'line-dasharray': [3, 2] } })
+      for (const s of ['effort', 'ports', 'vessels']) m.addSource(s, { type: 'geojson', data: { type: 'FeatureCollection', features: [] } })
+      m.addLayer({ id: 'effort', type: 'circle', source: 'effort', paint: { 'circle-radius': ['interpolate', ['linear'], ['zoom'], 5, 1.5, 9, 6], 'circle-color': ['interpolate', ['linear'], ['get', 'hours'], 0, '#5eead4', 5, '#14b8a6', 20, '#0f766e', 60, '#134e4a'], 'circle-opacity': 0.7 } })
+      m.addLayer({ id: 'ports', type: 'circle', source: 'ports', paint: { 'circle-radius': 5, 'circle-color': '#0b1f3a', 'circle-stroke-color': '#fff', 'circle-stroke-width': 2 } })
+      m.addLayer({ id: 'port-label', type: 'symbol', source: 'ports', layout: { 'text-field': ['get', 'name'], 'text-size': 11, 'text-offset': [0, 1.1], 'text-font': ['Noto Sans Regular'] }, paint: { 'text-color': '#0b1f3a', 'text-halo-color': '#fff', 'text-halo-width': 1.5 } })
+      m.addLayer({ id: 'vessels', type: 'circle', source: 'vessels', paint: { 'circle-radius': 5, 'circle-color': '#f59e0b', 'circle-stroke-color': '#0b1f3a', 'circle-stroke-width': 1.5 } })
+      const pop = new maplibregl.Popup({ closeButton: false, closeOnClick: false, offset: 8 })
+      m.on('mousemove', 'vessels', e => {
+        m.getCanvas().style.cursor = 'pointer'; const p = e.features![0].properties as any
+        pop.setLngLat((e.features![0].geometry as any).coordinates).setHTML(`<b>${p.name}</b><br/>Flag: ${p.flag ?? 'n/a'} · ${p.type ?? 'n/a'}<br/>${p.shore_km ?? '?'} km from shore<br/>Last fishing event: ${String(p.last).slice(0, 10)}`).addTo(m)
+      })
+      m.on('mouseleave', 'vessels', () => { m.getCanvas().style.cursor = ''; pop.remove() })
+      m.on('click', 'vessels', e => { const id = (e.features![0].properties as any).id; setSel(vesselsRef.current.find(v => v.id === id) ?? null) })
+      ready.current = true; setReadyTick(t => t + 1)
+    })
+    return () => m.remove()
+  }, [])
+  const [tick, setReadyTick] = useState(0)
+
+  useEffect(() => {
+    if (!ready.current || !map.current) return
+    const set = (id: string, features: any[]) => (map.current!.getSource(id) as maplibregl.GeoJSONSource).setData({ type: 'FeatureCollection', features })
+    set('effort', shown.map(c => ({ type: 'Feature', properties: { hours: c.hours }, geometry: { type: 'Point', coordinates: [c.lon, c.lat] } })))
+    set('ports', ports.map(p => ({ type: 'Feature', properties: { name: p.name }, geometry: { type: 'Point', coordinates: [p.lon, p.lat] } })))
+    set('vessels', vessels.map(v => ({ type: 'Feature', properties: v, geometry: { type: 'Point', coordinates: [v.lon, v.lat] } })))
+  }, [shown, ports, vessels, tick])
+
+  const Tile = ({ label, value, sub }: { label: string; value: string; sub?: string }) => (
+    <div className="rounded-lg bg-[#10294a] border border-[#1e4976] p-3"><div className="text-xs text-sky-300">{label}</div><div className="text-2xl font-semibold text-teal-300">{value}</div>{sub && <div className="text-[11px] text-slate-400">{sub}</div>}</div>)
+
+  return (
+    <div className="h-full flex flex-col md:flex-row">
+      <aside className="md:w-[420px] md:h-full overflow-y-auto p-4 space-y-4 bg-[#0b1f3a] order-2 md:order-1">
+        <header><h1 className="text-2xl font-bold tracking-wide text-teal-300">MARISCOPE</h1><p className="text-sm text-sky-200">Ghana maritime observation: recent activity, not live tracking.</p></header>
+        <section className="grid grid-cols-2 gap-2 text-sm">
+          <label className="text-sky-200">From<input type="date" value={start} max={end} onChange={e => setStart(e.target.value)} className="w-full mt-1 rounded bg-[#10294a] border border-[#1e4976] p-1" /></label>
+          <label className="text-sky-200">To<input type="date" value={end} min={start} max={iso(latest)} onChange={e => setEnd(e.target.value)} className="w-full mt-1 rounded bg-[#10294a] border border-[#1e4976] p-1" /></label>
+          <label className="col-span-2 text-sky-200">Gear<select value={gear} onChange={e => setGear(e.target.value)} className="w-full mt-1 rounded bg-[#10294a] border border-[#1e4976] p-1"><option value="all">All gear</option>{gears.map(g => <option key={g} value={g}>{nice(g)}</option>)}</select></label>
+        </section>
+        {loading && <p role="status" className="text-sm text-teal-300">Loading real GFW data…</p>}
+        {err && <p role="alert" className="text-sm text-red-300">Could not load data: {err}</p>}
+        <section className="grid grid-cols-2 gap-2">
+          <Tile label="Apparent fishing hours" value={totalHours.toLocaleString()} sub="algorithm estimate" />
+          <Tile label="Vessels with fishing events" value={String(vessels.length)} />
+          <Tile label="Gear types" value={String(gears.length)} />
+          <Tile label="Latest event seen" value={lastEvent ? lastEvent.slice(0, 10) : '–'} sub="data freshness (~72 h lag)" />
+        </section>
+        <section><h2 className="text-sm font-semibold text-sky-200 mb-1">Monthly apparent fishing hours by gear</h2>
+          <div className="h-56 bg-[#10294a] rounded-lg p-2"><ResponsiveContainer><BarChart data={chart}><CartesianGrid stroke="#1e4976" strokeDasharray="3 3" /><XAxis dataKey="month" stroke="#94a3b8" fontSize={11} /><YAxis stroke="#94a3b8" fontSize={11} /><Tooltip contentStyle={{ background: '#0b1f3a', border: '1px solid #14b8a6' }} /><Legend wrapperStyle={{ fontSize: 11 }} />
+            {chartGears.map((g, i) => <Bar key={g} dataKey={g} name={nice(g)} stackId="a" fill={GEAR_COLORS[i % GEAR_COLORS.length]} />)}</BarChart></ResponsiveContainer></div></section>
+        <section><h2 className="text-sm font-semibold text-sky-200 mb-1">Closest to shore (last fishing event)</h2>
+          <ul className="text-sm divide-y divide-[#1e4976]">{nearShore.map(v => <li key={v.id}><button onClick={() => { setSel(v); map.current?.flyTo({ center: [v.lon, v.lat], zoom: 9 }) }} className="w-full text-left py-1.5 hover:text-teal-300 focus:outline focus:outline-teal-400 flex justify-between"><span>{v.name}</span><span className="text-slate-400">{v.shore_km} km</span></button></li>)}</ul></section>
+        {sel && <section aria-label="Vessel panel" className="rounded-lg border border-teal-500 bg-[#10294a] p-3 text-sm space-y-1">
+          <div className="flex justify-between"><h2 className="font-semibold text-teal-300">{sel.name}</h2><button onClick={() => setSel(null)} aria-label="Close vessel panel">✕</button></div>
+          <div>Flag: {sel.flag ?? 'n/a'} · Type: {sel.type ?? 'n/a'} · MMSI: {sel.ssvid ?? 'n/a'}</div>
+          <div>Fishing events in window: {sel.events} (~{sel.hours} h)</div>
+          <div>Last event: {sel.last.slice(0, 16).replace('T', ' ')} UTC at {sel.lat.toFixed(2)}, {sel.lon.toFixed(2)}</div>
+          <div>Distance to shore then: {sel.shore_km ?? '?'} km</div>
+          <p className="text-[11px] text-slate-400">Position is the last fishing event, not a live position. An indicator, not an accusation.</p></section>}
+        <footer className="text-[11px] text-slate-400 space-y-1 pt-2 border-t border-[#1e4976]">
+          <p>Powered by <a className="underline text-sky-300" href="https://globalfishingwatch.org" target="_blank" rel="noreferrer">Global Fishing Watch</a>. EEZ: Marine Regions (CC-BY). Basemap: OpenFreeMap / OpenStreetMap.</p>
+          <p>Limits: not an enforcement system. “Apparent fishing” is an algorithm estimate. AIS misses most canoes and small boats, so artisanal fishing is largely invisible here. Vessel dots are last fishing-event positions, not live tracking.</p>
+        </footer>
+      </aside>
+      <main className="flex-1 min-h-[50vh] order-1 md:order-2 relative"><div ref={mapEl} className="absolute inset-0" aria-label="Map of Ghana's EEZ with fishing effort, ports and vessels" />
+        <div className="absolute bottom-2 left-2 bg-white/90 text-[#0b1f3a] text-[11px] rounded p-2">Teal: fishing effort · Amber: vessels · White dots: ports · Dashed: Ghana EEZ</div></main>
+    </div>)
+}
