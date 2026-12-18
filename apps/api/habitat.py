@@ -11,8 +11,17 @@ LAT, LON, CELL = (1.6, 6.4), (-3.8, 1.8), 0.2
 
 def last_time(ds):
     def go():
-        r = httpx.get(f"{E}/{ds}.csv?time%5B(last)%5D", timeout=60, follow_redirects=True)
-        return r.text.strip().splitlines()[-1][:10]
+        last = None
+        for i in range(3):  # same retry as pull(): NOAA is sometimes slow
+            try:
+                r = httpx.get(f"{E}/{ds}.csv?time%5B(last)%5D", timeout=60, follow_redirects=True)
+                if r.status_code == 200:
+                    return r.text.strip().splitlines()[-1][:10]
+                last = r.status_code
+            except httpx.HTTPError as e:
+                last = type(e).__name__
+            time.sleep(3 * (i + 1))
+        raise HTTPException(502, f"NOAA ERDDAP unavailable ({last})")
     return cached(("last", ds), go, 3600)
 
 def pull(url):
