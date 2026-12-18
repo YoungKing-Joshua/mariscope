@@ -1,3 +1,23 @@
+# REPORT (session 6: markers and filters)
+Live: https://mariscope-xi.vercel.app (deployed from commit 79b72f7 with the CLI; env vars untouched).
+
+## Done
+- Markers redrawn crisp: icons are rasterised at the device pixel ratio (never scaled up), about 17-24 px, each with a light outline; one triangle colour per gear; vessels draw above effort dots.
+- Radar rings: thicker stroke, no blur, quiet light grey. Effort dots: no blur, more opaque, radius grows with zoom.
+- Habitat keeps the real grid blocks; new "Smooth look" toggle (off by default) blends neighbouring blocks for display only.
+- Gear or date change fits the map to the results; if there are none, a "No results" message shows on the map and in the sidebar.
+- Mobile: map 55% of the screen, slim title, filters and limits collapsed, six tabs fit at 390 px, period table readable.
+
+## Radar 858 vs 881, flags 91 vs 89
+Not a bug. The default 90-day window slides when GFW's data end moves: 12 Sep to 11 Dec gives 881 radar and 89 flags; 15 Sep to 14 Dec gives 858 and 91. Fresh GFW pulls match the cache exactly.
+
+## Skipped or caveats
+- NOAA ERDDAP was unreachable from this PC, so habitat screenshots use the cached 12 Sep to 11 Dec range.
+- Screenshots are in docs/screenshots-local-v3 (not committed); README images were refreshed.
+- The daily workflow still needs `VERCEL_TOKEN` (see session 4).
+
+---
+
 # REPORT (session 5: UI polish)
 Live: https://mariscope-xi.vercel.app (deployed from commit 70a0bc2 with the CLI; env vars untouched).
 
