@@ -2,9 +2,17 @@
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "framework": null,
   "installCommand": "cd apps/web && npm ci",
-  "buildCommand": "python3 -m pip install -q -r apps/api/requirements.txt && (cd apps/api && python3 export_static.py) && cd apps/web && VITE_STATIC=1 npm run build",
+  "buildCommand": "bash scripts/build-static.sh",
   "outputDirectory": "apps/web/dist",
   "headers": [
-    { "source": "/data/static/(.*)", "headers": [{ "key": "Cache-Control", "value": "public, max-age=0, s-maxage=3600, must-revalidate" }] }
+    {
+      "source": "/data/static/(.*)",
+      "headers": [
+        {
+          "key": "Cache-Control",
+          "value": "public, max-age=0, s-maxage=3600, must-revalidate"
+        }
+      ]
+    }
   ]
 }
