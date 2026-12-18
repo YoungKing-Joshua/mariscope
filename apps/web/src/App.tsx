@@ -61,6 +61,7 @@ export default function App() {
   const [flagKind, setFlagKind] = useState('all')
   const [habVar, setHabVar] = useState<'sst' | 'chl'>('sst')
   const [showDet, setShowDet] = useState(true)
+  const [smooth, setSmooth] = useState(false)
   const desktop = useMedia('(min-width: 768px)')
   const [filtersOpen, setFiltersOpen] = useState(false)
   const mapRef = useRef<MapHandle>(null)
@@ -96,6 +97,10 @@ export default function App() {
     return `Between ${fmtDate(start).replace(/ \d{4}$/, '')} and ${fmtDate(end)}, the algorithm estimated ${totalHours.toLocaleString()} hours of apparent fishing${who ? `, ${who}` : ''}${monthlyApi.status === 'ok' && peak && chartData.length > 1 ? `; the busiest month was ${peak.month}` : ''}.`
   }, [effort.status, totalHours, hoursByGear, gear, start, end, chartData, chartGears.join(), monthlyApi.status])
 
+  // fit the map to the results whenever the gear or the dates change; say so if there are none
+  const fitPoints = useMemo<[number, number][]>(() => [...shown.map(c => [c.lon, c.lat] as [number, number]), ...shownVessels.map(v => [v.lon, v.lat] as [number, number])], [shown, shownVessels])
+  const fitKey = effort.status === 'ok' && vesselsApi.status === 'ok' ? `${gear}|${start}|${end}` : ''
+  const noResults = fitKey !== '' && !fitPoints.length
   const layers: Layers = { ...OFF, ...TAB_LAYERS[tab], det: !!TAB_LAYERS[tab].det && showDet }
   const loading = [effort, vesselsApi, portsApi, flagsApi, detApi].some(a => a.status === 'loading') || (tab === 'habitat' && habApi.status === 'loading')
   const periodDays = range ? daysBetween(start, end) : 0
@@ -116,7 +121,8 @@ export default function App() {
       <div className="md:hidden flex-none h-9 px-3 flex items-center justify-between bg-[#0b1f3a] border-b border-[#1e4976]">
         <span className="font-bold tracking-wide text-teal-300">MARISCOPE</span><span className="text-[11px] text-sky-200">Ghana · recent activity, not live</span></div>
       <main className="h-[55vh] flex-none md:h-auto md:flex-1 md:order-2 relative" id="map" aria-label="Map">
-        <MapView ref={mapRef} layers={layers} cells={shown} vessels={shownVessels} ports={ports} flags={mapFlags.filter(f => flagKind === 'all' || f.kind === flagKind)} det={detPts} mpa={mpa} hab={hab} habVar={habVar} gears={gears} loading={loading} />
+        <MapView ref={mapRef} layers={layers} cells={shown} vessels={shownVessels} ports={ports} flags={mapFlags.filter(f => flagKind === 'all' || f.kind === flagKind)} det={detPts} mpa={mpa} hab={hab} habVar={habVar} smooth={smooth} gears={gears} loading={loading} fitKey={fitKey} fitPoints={fitPoints} />
+        {noResults && ['overview', 'fishing', 'vessels', 'reports'].includes(tab) && <div role="status" className="absolute inset-x-4 top-1/2 -translate-y-1/2 mx-auto max-w-xs rounded-lg bg-[#0b1f3a]/95 border border-amber-400 p-3 text-sm text-amber-100 text-center">No results: no fishing effort or vessel events for {gear !== 'all' ? gearName(gear).toLowerCase() : 'this selection'} between {fmtDate(start)} and {fmtDate(end)}. Try another gear or a longer period.</div>}
       </main>
       <aside aria-label="Controls and panels" className="flex-1 min-h-0 md:flex-none md:w-[420px] md:order-1 flex flex-col bg-[#0b1f3a]">
         <div className="flex-none px-4 pt-3 pb-2 space-y-2 border-b border-[#1e4976]">
@@ -137,13 +143,14 @@ export default function App() {
 
         <div role="tablist" aria-label="Sections" onKeyDown={onTabKey} className="flex-none flex overflow-x-auto border-b border-[#1e4976] bg-[#0b1f3a]">
           {TABS.map(([id, label]) => <button key={id} role="tab" id={'tab-' + id} aria-selected={tab === id} aria-controls="tabpanel" tabIndex={tab === id ? 0 : -1} onClick={() => setTab(id)}
-            className={`px-3 py-2 text-sm whitespace-nowrap border-b-2 ${tab === id ? 'border-teal-300 text-teal-300 font-semibold' : 'border-transparent text-slate-200 hover:text-white'}`}>{label}</button>)}
+            className={`px-2 md:px-3 py-2 text-sm whitespace-nowrap border-b-2 ${tab === id ? 'border-teal-300 text-teal-300 font-semibold' : 'border-transparent text-slate-200 hover:text-white'}`}>{label}</button>)}
         </div>
 
         <div id="tabpanel" role="tabpanel" aria-labelledby={'tab-' + tab} className="flex-1 min-h-0 overflow-y-auto p-4 space-y-3">
           {(effort.status === 'error' || vesselsApi.status === 'error') && <p role="alert" className="text-xs text-amber-200">Fishing data could not load. <button className="underline" onClick={() => { effort.retry(); vesselsApi.retry(); portsApi.retry() }}>Retry</button></p>}
 
           {tab === 'overview' && <>
+            {noResults && <p role="alert" className="text-sm text-amber-200">No results for this gear and period. Try another gear or dates.</p>}
             <p className="text-sm text-slate-100 min-h-10" aria-live="polite">{headline || (effort.status === 'loading' ? 'Loading the observation…' : '')}</p>
             <section aria-label="Summary" className="grid grid-cols-2 gap-2">
               <Tile loading={effort.status === 'loading' || !range} label="Apparent fishing hours" value={totalHours.toLocaleString()} sub="algorithm estimate" />
@@ -175,7 +182,8 @@ export default function App() {
 
           {tab === 'habitat' && <>
             <p className="text-sm text-slate-100">Habitat conditions in open water. They are <b>not</b> fish locations.</p>
-            <div className="flex gap-1.5" role="group" aria-label="Habitat map layer">{(['sst', 'chl'] as const).map(l => <button key={l} onClick={() => setHabVar(l)} aria-pressed={habVar === l} className={chip(habVar === l)}>{l === 'sst' ? 'Sea temperature' : 'Chlorophyll'}</button>)}</div>
+            <div className="flex flex-wrap gap-1.5" role="group" aria-label="Habitat map layer">{(['sst', 'chl'] as const).map(l => <button key={l} onClick={() => setHabVar(l)} aria-pressed={habVar === l} className={chip(habVar === l)}>{l === 'sst' ? 'Sea temperature' : 'Chlorophyll'}</button>)}
+              <button onClick={() => setSmooth(s => !s)} aria-pressed={smooth} className={chip(smooth) + ' ml-auto'} title="Display only: blends each block with its neighbours. The data and the chart do not change.">Smooth look</button></div>
             <Panel title="Where fishing effort sits compared with the sea" api={habApi} h="h-44" slow="Fetching NOAA habitat data. First time for a new range can take up to a minute.">{h => <>
               <div className="h-48 bg-[#10294a] rounded-lg p-2"><ResponsiveContainer><BarChart data={h.comparison[habVar]} margin={{ left: 0, right: 4, top: 4, bottom: 14 }}><CartesianGrid stroke="#1e4976" strokeDasharray="3 3" />
                 <XAxis dataKey="bin" {...axis} fontSize={10} label={{ value: `${RAMPS[habVar].label} (${RAMPS[habVar].unit})`, position: 'insideBottom', offset: -10, fill: '#cbd5e1', fontSize: 10 }} />
