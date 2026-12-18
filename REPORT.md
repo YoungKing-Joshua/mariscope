@@ -1,4 +1,41 @@
-# REPORT (session 3)
+# REPORT (session 4: make public and host)
+
+**Live site: https://mariscope-xi.vercel.app** (static build on Vercel, no server at runtime).
+
+## What was done
+1. **Pre-public scan** (whole history, 11 commits, and working tree): the GFW token was never committed (checked by searching every revision for its exact value), `.env` was never tracked,
+   no key-like strings, no machine paths, no cache or data files, largest tracked file about 0.5 MB (screenshots). One personal item was found: every commit carried the author's real Gmail address.
+   I rewrote the history to your GitHub noreply address (`<id>+YoungKing-Joshua@users.noreply.github.com`), force-pushed while the repo was still private, and confirmed 0 matches remain locally and on GitHub.
+   A backup of the old history is at `..\mariscope-backup.bundle` (outside the repo; it still holds the old email, delete it when you are happy).
+2. **Presentable**: MIT `LICENSE` for the code, README with live URL, screenshots, run instructions, a data-licence table (GFW, NOAA, Marine Regions, OSM) and the limits text. Footer keeps "Powered by Global Fishing Watch." linked. No ads, no paid features.
+3. **Vercel**: project `mariscope`, production alias above. `vercel.json` runs `scripts/build-static.sh`, which fetches fresh data (`export_static.py`) and builds with `VITE_STATIC=1`.
+   `GFW_API_TOKEN` was copied from `.env` into Vercel as a sensitive production variable (never printed). Verified: token absent from the built site and the data files.
+   Live checks in headless Chrome (desktop 1440 px and mobile 390 px): map renders, gear and flag filters and the habitat toggle work, panels load with no skeletons or errors left, no failed requests, no calls to `/api`,
+   CSV and PDF links return 200, footer credit and limits text present, no horizontal scroll on mobile.
+4. **Daily refresh**: `.github/workflows/daily-refresh.yml` runs at 06:30 UTC and redeploys; the Vercel build downloads fresh data itself. No data is ever committed, so git history stays small.
+   If a build fails (GFW or NOAA down), the last good site stays live. The site shows "Saved snapshot generated <date>" so freshness is visible.
+5. **Public**: see the end of this file for the final state.
+
+## Decisions
+- Fetch data at build time on Vercel instead of committing data or using a server: simple, no history bloat, token stays in Vercel's encrypted store. The GitHub secret for the GFW token is therefore not needed.
+- Snapshot period is fixed to the 90 days ending at GFW's latest day; the date pickers are disabled on the live site (existing static-mode behaviour, unchanged).
+- Rewrote history (safe because the repo was private with no collaborators) rather than publishing a personal email.
+- Fixed two deploy blockers only: `package-lock.json` did not match `package.json` (lock had Vite 8 and TypeScript 7, package.json asks for Vite 7 and TypeScript 5), so I regenerated it and rebuilt; and Vercel's Python is externally managed, so the build uses a venv. App behaviour is unchanged.
+
+## What failed / not done
+- `vercel git connect` failed ("make sure you have access to the repository"): the Vercel GitHub app is probably not installed for this account. So there is no push-to-deploy; deploys come from the daily workflow or `vercel deploy --prod`.
+- **The daily workflow has not run yet**: it needs `VERCEL_TOKEN` (below). Until you add it, the site stays on the 2026-12-18 snapshot.
+- The earlier caveats still hold: no AISStream key (no live positions, no "moving together"), MPA drawn only as an approximate box, no front-end tests, `docs/design/overview.png` missing.
+
+## Steps you must do yourself
+1. Create a Vercel token at https://vercel.com/account/tokens (scope: your account), then run in a terminal: `gh secret set VERCEL_TOKEN -R YoungKing-Joshua/mariscope` and paste it when asked.
+2. Test it once: `gh workflow run "Daily data refresh" -R YoungKing-Joshua/mariscope`, then check the Actions tab. (Needs the repo's Actions to be enabled; they are by default.)
+3. Optional: install the Vercel GitHub app (Vercel dashboard, Project, Settings, Git) if you want push-to-deploy as well.
+4. Delete `..\mariscope-backup.bundle` once you no longer need it.
+
+---
+
+# REPORT (session 3, earlier)
 
 ## Decisions
 - **Habitat mask**: use the Marine Regions EEZ polygon (it stops at the coastline and excludes lakes and rivers) as the open-water test. Coarse 0.2 deg
