@@ -1,0 +1,25 @@
+# Daily refresh: redeploy to Vercel. The Vercel build (scripts/build-static.sh) downloads fresh
+# Global Fishing Watch / NOAA data using GFW_API_TOKEN stored in Vercel's encrypted env vars,
+# so no data is committed to git and the token never touches this repo or the browser.
+# If the build fails (for example the data providers are down), the previous site stays live.
+name: Daily data refresh
+on:
+  schedule:
+    - cron: "30 6 * * *"   # every day at 06:30 UTC
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency: refresh
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
+      VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - name: Deploy to production (build runs on Vercel)
+        run: npx --yes vercel@69 deploy --prod --yes --token "${{ secrets.VERCEL_TOKEN }}"

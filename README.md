@@ -2,6 +2,9 @@
 
 **Marine + Scope.** A Ghana-focused maritime observation dashboard: one map, several lenses.
 Educational, non-commercial portfolio project. Built by Jai (BSc Marine Science, software engineer).
+No ads, no tracking, no paid features.
+
+**Live site: https://mariscope-xi.vercel.app** (a daily snapshot of the last 90 days of data)
 
 ![Desktop](docs/screenshots/desktop.png)
 
@@ -56,16 +59,31 @@ cd apps/api && .venv/Scripts/python export_static.py          # optional: START 
 cd ../web && VITE_STATIC=1 npm run build                      # set VITE_BASE=/subpath/ if hosted under a path
 npx vite preview
 ```
-This saves the API results to `apps/web/public/data/static/` (git-ignored) and builds a site that reads them, with a fixed period and no token in the browser. Nothing is deployed by this repo.
+This saves the API results to `apps/web/public/data/static/` (git-ignored) and builds a site that reads them, with a fixed period and no token in the browser. 
+
+## Hosting and daily refresh
+The live site is a static build on Vercel: no server runs when you visit it, and the Global Fishing Watch token is never sent to the browser.
+- `vercel.json` runs `scripts/build-static.sh`: it downloads fresh data with `export_static.py` (token read from Vercel's encrypted environment variable `GFW_API_TOKEN`) and builds the site with `VITE_STATIC=1`.
+- `.github/workflows/daily-refresh.yml` redeploys every day at 06:30 UTC, so the data is refreshed without committing any data to git. If a build fails, the previous version stays live.
+- The workflow needs three repository secrets: `VERCEL_TOKEN`, `VERCEL_ORG_ID`, `VERCEL_PROJECT_ID`.
 
 ## Layout
 - `apps/api`: FastAPI proxy and cache (`gfw.py` client, `flags.py`, `habitat.py`, `reports.py`, `export_static.py`). The token stays server-side.
 - `apps/web`: React, TypeScript, Tailwind, MapLibre GL, Recharts.
 - `docs/DATA_NOTES.md`: what each data source really returns. `REPORT.md`: decisions, what works, what failed.
 
-## Data credits
-- **Powered by [Global Fishing Watch](https://globalfishingwatch.org).** Fishing effort, events (fishing, loitering, gaps, encounters, port visits), vessel identity and SAR detections. GFW data is for non-commercial use with attribution.
-- EEZ boundary: [Marine Regions](https://www.marineregions.org) (VLIZ), CC-BY.
-- Sea-surface temperature: NASA JPL MUR SST, and chlorophyll-a: NOAA NESDIS VIIRS, both via [NOAA CoastWatch ERDDAP](https://coastwatch.pfeg.noaa.gov/erddap/).
-- MPA extent: Greater Cape Three Points MPA management framework (declared 14 April 2026).
-- Basemap: [OpenFreeMap](https://openfreemap.org) / OpenMapTiles / OpenStreetMap contributors.
+## Data credits and licences
+The code is MIT licensed (see [LICENSE](LICENSE)). The data keeps its own licences, which are not changed by the MIT licence:
+
+| Data | Source | Licence / terms |
+|---|---|---|
+| Fishing effort, events, vessel identity, SAR detections | **Powered by [Global Fishing Watch](https://globalfishingwatch.org).** | Non-commercial use with attribution (CC BY-NC 4.0 terms) |
+| EEZ boundary | [Marine Regions](https://www.marineregions.org) (VLIZ) | CC BY 4.0 |
+| Sea-surface temperature (MUR SST, NASA JPL) and chlorophyll-a (NOAA NESDIS VIIRS) | [NOAA CoastWatch ERDDAP](https://coastwatch.pfeg.noaa.gov/erddap/) | Open US government data, credit the source |
+| MPA extent | Greater Cape Three Points MPA management framework (declared 14 April 2026) | Published bounding extent only; no official polygon exists |
+| Basemap | [OpenFreeMap](https://openfreemap.org), OpenMapTiles, OpenStreetMap contributors | ODbL (OSM data) |
+
+Please check each provider's current terms before reusing their data. Reuse of this project's GFW-derived data must stay non-commercial.
+
+## Licence
+MIT for the code: see [LICENSE](LICENSE).
