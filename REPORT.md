@@ -1,3 +1,26 @@
+# REPORT (session 5: UI polish)
+Live: https://mariscope-xi.vercel.app (deployed from commit 70a0bc2 with the CLI; env vars untouched).
+
+## Done
+- Tabs (Overview, Fishing, Vessels, Habitat, Flags, Reports) with filters on top; each tab draws only its own map layers (Overview: effort and vessels).
+- Marker shapes: vessels triangle, flags diamond, ports square, radar hollow neutral ring. Radar and flags cluster at low zoom. Collapsible legend with the same shapes; colour bars with units for sea temperature and chlorophyll.
+- One fixed colour per gear everywhere; habitat charts use a separate palette. Sentence-case gear names, axis units, light legend text.
+- One "Limits" popover on the map states the caveat once; repeats trimmed. Dates read like 15 Sep 2026. Period table: neutral change, date ranges in headers, seasonal/coverage note, fixed mobile spacing.
+- Vessel hover tooltip and click popup (name, flag, gear, distance to shore, last event, photo slot that says no photo is in public data). Flag type shows in popup and filter.
+- Mobile: map 55% of the screen, slim title, filters and limits collapsed, nothing hidden. "Gear types" tile replaced by Watch flags. One-line data-driven observation on Overview.
+- Dark basemap (OpenFreeMap "dark", recoloured so sea is navy and land lighter): kept, effort reads much better. Attribution kept.
+
+## Radar 858 vs 881, flags 91 vs 89
+Not a bug. The default 90-day window slides when GFW's data end moves: 12 Sep to 11 Dec gives 881 radar and 89 flags; 15 Sep to 14 Dec gives 858 and 91. Fresh GFW pulls match the cache exactly.
+
+## Skipped or caveats
+- Habitat for the newest range could not be tested live: NOAA ERDDAP was unreachable from this PC, so habitat screenshots use the cached 12 Sep to 11 Dec range. The live site has habitat data from its last build.
+- Native date pickers still show the browser's locale format; the "Period:" line beside them is always unambiguous.
+- The daily workflow still needs `VERCEL_TOKEN` (see session 4).
+- Screenshots are in docs/screenshots-local-v2 (not committed); README images were refreshed.
+
+---
+
 # REPORT (session 4: make public and host)
 
 **Live site: https://mariscope-xi.vercel.app** (static build on Vercel, no server at runtime).
