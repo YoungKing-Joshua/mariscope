@@ -14,7 +14,7 @@
    CSV and PDF links return 200, footer credit and limits text present, no horizontal scroll on mobile.
 4. **Daily refresh**: `.github/workflows/daily-refresh.yml` runs at 06:30 UTC and redeploys; the Vercel build downloads fresh data itself. No data is ever committed, so git history stays small.
    If a build fails (GFW or NOAA down), the last good site stays live. The site shows "Saved snapshot generated <date>" so freshness is visible.
-5. **Public**: see the end of this file for the final state.
+5. **Public**: the repo `YoungKing-Joshua/mariscope` is now public (checked anonymously: HTTP 200), detected as MIT, with the live URL in its description and homepage field.
 
 ## Decisions
 - Fetch data at build time on Vercel instead of committing data or using a server: simple, no history bloat, token stays in Vercel's encrypted store. The GitHub secret for the GFW token is therefore not needed.
