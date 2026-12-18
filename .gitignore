@@ -10,3 +10,4 @@ dist/
 *.log
 apps/web/public/data/static/
 .cache/
+.vercel
